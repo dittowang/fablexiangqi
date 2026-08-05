@@ -76,7 +76,10 @@ async function main() {
   });
 
   try {
-    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const fullUrl = opts.params
+      ? url + (url.includes('?') ? '&' : '?') + String(opts.params)
+      : url;
+    await page.goto(fullUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => !!window.__fx, undefined, { timeout: 20000 });
     await page.evaluate(() => window.__fx.ready());
 

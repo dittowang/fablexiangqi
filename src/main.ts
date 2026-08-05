@@ -16,6 +16,7 @@ import { makeFlatMaterial } from './render/GongbiMaterial';
 import { CameraRig } from './scene/CameraRig';
 import { PlaceholderScene } from './scene/placeholder';
 import type { FxApi } from './core/testApi';
+import { fxHooks, type MountContext } from './core/hooks';
 import { sq, sqX, sqY, type MatchPhase, type Side } from './core/types';
 import { RED } from './core/types';
 
@@ -38,6 +39,20 @@ scene.add(world.root);
 world.setPosition(START_FEN);
 
 let sideToMove: Side = RED;
+
+// debug stages (subsystem-owned) mount from URL params
+const mountCtx: MountContext = {
+  scene,
+  worldRoot: world.root,
+  camera: rig.camera,
+  setCameraPreset: (pose) => rig.setPreset(pose as Parameters<CameraRig['setPreset']>[0]),
+  renderer,
+};
+const params = new URLSearchParams(location.search);
+if (params.has('gallery')) import('./characters/gallery').then((m) => m.mount(mountCtx));
+if (params.has('anim')) import('./anim/debugStage').then((m) => m.mount(mountCtx));
+if (params.has('hud')) import('./hud/debugStage').then((m) => m.mount(mountCtx));
+if (params.has('audio')) import('./audio/debugStage').then((m) => m.mount(mountCtx));
 
 // ---------------------------------------------------------------------------
 // silhouette mode
@@ -100,6 +115,7 @@ function pct(arr: number[], p: number): number {
 // ---------------------------------------------------------------------------
 function frame(): void {
   world.update(clock.dt);
+  for (const u of fxHooks.updaters) u(clock.dt);
   rig.update(clock.dt);
   setGongbiTime(clock.t);
   renderer.render(scene, rig.camera);
@@ -207,11 +223,13 @@ const fx: FxApi = {
     };
   },
 
-  async scrubCapture() {
-    throw new Error('choreography not integrated yet (wave 2)');
+  async scrubCapture(from, to, beat, t01) {
+    if (!fxHooks.scrubCapture) throw new Error('choreography not integrated yet (wave 2)');
+    return fxHooks.scrubCapture(from, to, beat, t01);
   },
-  async audioProbe() {
-    throw new Error('audio not integrated yet (wave 1)');
+  async audioProbe(cue) {
+    if (!fxHooks.audioProbe) throw new Error('audio probe not registered');
+    return fxHooks.audioProbe(cue);
   },
 
   debug: {},
