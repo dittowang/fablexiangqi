@@ -493,6 +493,17 @@ const fx: FxApi = {
 window.__fx = fx;
 (window as unknown as Record<string, unknown>).__sq = sq;
 
+// harness hooks for controller flows that normally require pointer input
+fx.debug.game = {
+  takeback: () => bus.emit('ui:takeback', {}),
+  hint: () => bus.emit('ui:hint', {}),
+  resume: () => controller.newGame('medium', { resume: true }),
+  hasSave: () => controller.hasSave(),
+  busy: () => controller.isBusy(),
+  records: () => controller.records_().map((r) => ({ label: r.label, check: r.check })),
+  clickSquare: (s: number) => controller.clickSquare(s),
+};
+
 // behind the start menu, show the armies standing in formation
 if (!debugMode) {
   units.setPieces(parseFen(START_FEN).pieces);
