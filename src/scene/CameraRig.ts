@@ -142,6 +142,10 @@ export class CameraRig {
   isLocked(): boolean {
     return this.locked;
   }
+  /** current (sprung) focus point — the cascade shadow near-box follows this */
+  get targetWorld(): THREE.Vector3 {
+    return this.cur.target.clone();
+  }
 
   // --- event-cut language (all damped through the spring; zero hard cuts) --
 

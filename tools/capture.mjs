@@ -97,7 +97,7 @@ async function main() {
       );
 
     const applyCommonState = async () => {
-      if (mode !== 'perf') await fxEval(`fx.deterministic(${SEED})`);
+      if (mode !== 'perf' && !opts.live) await fxEval(`fx.deterministic(${SEED})`);
       if (opts.fen) await fxEval(`fx.setPosition(${JSON.stringify(String(opts.fen))})`);
       if (opts.phase) await fxEval(`fx.forcePhase(${JSON.stringify(opts.phase)})`);
       if (opts.camera) {
@@ -115,7 +115,8 @@ async function main() {
       mkdirSync(dirname(out), { recursive: true });
       await applyCommonState();
       const settle = parseInt(opts.settle ?? '30', 10);
-      await fxEval(`await fx.stepFrames(${settle})`);
+      if (opts.live) await page.waitForTimeout(settle * 33);
+      else await fxEval(`await fx.stepFrames(${settle})`);
       await page.screenshot({ path: out });
       console.log(out);
     } else if (mode === 'seq') {

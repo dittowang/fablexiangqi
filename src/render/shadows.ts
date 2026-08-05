@@ -35,6 +35,19 @@ const SUN_DISTANCE = 20; // light position offset along sun dir
 const BOARD_CLAMP_X = 4.9;
 const BOARD_CLAMP_Z = 5.4;
 
+/**
+ * Module-level active-sun adapter: scene/environment.ts LightRig probes
+ * this module for `setSunDirection` so phase changes drive the cascades
+ * without a hard dependency. main.ts registers the live instance.
+ */
+let activeSun: CascadeSun | null = null;
+export function registerActiveSun(sun: CascadeSun): void {
+  activeSun = sun;
+}
+export function setSunDirection(d: THREE.Vector3): void {
+  activeSun?.setDirection(d);
+}
+
 export class CascadeSun {
   readonly group = new THREE.Group();
   readonly light1: THREE.DirectionalLight; // near cascade
