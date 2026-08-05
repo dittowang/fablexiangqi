@@ -10,10 +10,13 @@
  */
 import * as THREE from 'three';
 import { BOARD, UNIT_SCALE, boardToWorld, MOVE_SPEED, type UnitSizeKey } from '../core/config';
-import { INK, SILK, CINNABAR, RAMPS } from '../core/palette';
+import { fxHooks } from '../core/hooks';
 import { makeGongbiMaterial } from '../render/GongbiMaterial';
 import { parseFen } from '../core/notation';
-import { FILES, Piece, PieceType, RANKS, RED, sqX, sqY } from '../core/types';
+import { Piece, PieceType, RED, sqX, sqY, type MatchPhase } from '../core/types';
+import { Backdrop } from './backdrop';
+import { BoardObject } from './board';
+import { LightRig } from './environment';
 
 const TYPE_NAME: Record<PieceType, UnitSizeKey> = {
   [PieceType.General]: 'general',
@@ -28,6 +31,12 @@ const TYPE_NAME: Record<PieceType, UnitSizeKey> = {
 export class PlaceholderScene {
   readonly root = new THREE.Group();
   readonly pieces = new Map<number, { piece: Piece; obj: THREE.Object3D }>();
+  /** the real board object (altar table, incised grid, river, marks) */
+  readonly board: BoardObject;
+  /** painted world beyond the table */
+  readonly backdrop: Backdrop;
+  /** match-phase light rig */
+  readonly lights: LightRig;
   private moving: {
     obj: THREE.Object3D;
     from: THREE.Vector3;
@@ -38,78 +47,27 @@ export class PlaceholderScene {
   }[] = [];
 
   constructor() {
-    this.buildBoard();
-  }
-
-  private buildBoard(): void {
-    const w = (FILES - 1) * BOARD.spacing + BOARD.margin * 2;
-    const d = (RANKS - 1) * BOARD.spacing + BOARD.margin * 2;
-    const top = new THREE.Mesh(
-      new THREE.BoxGeometry(w, BOARD.tableThickness, d),
-      makeGongbiMaterial('timber'),
-    );
-    top.position.y = -BOARD.tableThickness / 2;
-    top.userData.silhouette = 'ground';
-    this.root.add(top);
-
-    // grid lines via canvas texture on a thin plane
-    const c = document.createElement('canvas');
-    c.width = 1024;
-    c.height = 1180;
-    const g = c.getContext('2d')!;
-    g.fillStyle = '#00000000';
-    g.clearRect(0, 0, c.width, c.height);
-    g.strokeStyle = '#2a1f14';
-    g.lineWidth = 3;
-    const mx = (BOARD.margin / w) * c.width;
-    const my = (BOARD.margin / d) * c.height;
-    const gw = c.width - mx * 2;
-    const gh = c.height - my * 2;
-    for (let x = 0; x < FILES; x++) {
-      const px = mx + (gw * x) / (FILES - 1);
-      const riverTop = my + (gh * 5) / (RANKS - 1);
-      const riverBot = my + (gh * 4) / (RANKS - 1);
-      if (x === 0 || x === FILES - 1) {
-        line(g, px, my, px, my + gh);
-      } else {
-        line(g, px, my, px, riverBot);
-        line(g, px, riverTop, px, my + gh);
-      }
-    }
-    for (let y = 0; y < RANKS; y++) {
-      const py = my + (gh * y) / (RANKS - 1);
-      line(g, mx, py, mx + gw, py);
-    }
-    // palace diagonals
-    for (const [y0, y2] of [
-      [0, 2],
-      [9, 7],
-    ]) {
-      const x3 = mx + (gw * 3) / 8;
-      const x5 = mx + (gw * 5) / 8;
-      const py0 = my + (gh * y0) / 9;
-      const py2 = my + (gh * y2) / 9;
-      line(g, x3, py0, x5, py2);
-      line(g, x5, py0, x3, py2);
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.anisotropy = 4;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    const gridPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(w, d),
-      new THREE.MeshBasicMaterial({ map: tex, transparent: true, color: SILK }),
-    );
-    gridPlane.rotation.x = -Math.PI / 2;
-    gridPlane.position.y = 0.002;
-    gridPlane.userData.silhouette = 'ground';
-    this.root.add(gridPlane);
-
-    function line(ctx: CanvasRenderingContext2D, a: number, b: number, cx: number, dy: number) {
-      ctx.beginPath();
-      ctx.moveTo(a, b);
-      ctx.lineTo(cx, dy);
-      ctx.stroke();
-    }
+    this.board = new BoardObject();
+    this.backdrop = new Backdrop();
+    this.lights = new LightRig({ backdrop: this.backdrop, board: this.board });
+    this.root.add(this.board.root, this.backdrop.root);
+    fxHooks.updaters.add((dt) => {
+      this.board.update(dt);
+      this.backdrop.update(dt);
+      this.lights.update(dt);
+    });
+    // expose scene debug hooks for the capture harness once __fx exists
+    queueMicrotask(() => {
+      const w = window as Window & { __fx?: { debug: Record<string, unknown> } };
+      if (!w.__fx) return;
+      w.__fx.debug.scene = {
+        setPhase: (phase: MatchPhase, instant?: boolean) => this.lights.setPhase(phase, instant),
+        markSquares: (squares: number[], style?: 'move' | 'capture') =>
+          this.board.markSquares(squares, style ?? 'move'),
+        clearMarks: () => this.board.clearMarks(),
+        pulse: (square: number, on: boolean) => this.board.pulseSquare(square, on),
+      };
+    });
   }
 
   setPosition(fen: string): void {

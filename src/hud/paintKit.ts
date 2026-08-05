@@ -1,0 +1,334 @@
+/**
+ * HUD paint kit — silk panels, seal stamps, ink washes. Everything the HUD
+ * shows is painted through these helpers in the gongbi language: aged silk
+ * grounds with deckled edges, cinnabar seal paste, lamp-black ink, gold.
+ * Nothing may read as a crisp default rectangle.
+ */
+import { Rng } from '../core/rng';
+import {
+  CINNABAR,
+  CINNABAR_LIGHT,
+  CRIMSON_DEEP,
+  GOLD,
+  GOLD_DEEP,
+  INK,
+  INK_MID,
+  SHELL_WHITE,
+  SILK,
+  SILK_DARK,
+} from '../core/palette';
+import { drawTextH, paintStroke } from './sealGlyphs';
+
+export function css(hex: number, alpha = 1): string {
+  const r = (hex >> 16) & 255;
+  const g = (hex >> 8) & 255;
+  const b = hex & 255;
+  return alpha >= 1 ? `rgb(${r},${g},${b})` : `rgba(${r},${g},${b},${alpha})`;
+}
+
+export const KIT = {
+  ink: css(INK),
+  inkSoft: css(INK, 0.72),
+  inkMid: css(INK_MID),
+  cinnabar: css(CINNABAR),
+  cinnabarLight: css(CINNABAR_LIGHT),
+  crimson: css(CRIMSON_DEEP),
+  gold: css(GOLD),
+  goldDeep: css(GOLD_DEEP),
+  silk: css(SILK),
+  silkDark: css(SILK_DARK),
+  shell: css(SHELL_WHITE),
+};
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Build a deckled-edge (torn silk) path. `rag` is edge raggedness in px.
+ * Deterministic per seed — panels do not boil between frames.
+ */
+export function deckledPath(
+  ctx: CanvasRenderingContext2D,
+  r: Rect,
+  seed: number,
+  rag = 3,
+): void {
+  const rng = new Rng((seed * 747796405 + 2891336453) >>> 0);
+  const step = 14;
+  ctx.beginPath();
+  const edge = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    first: boolean,
+  ): void => {
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    const n = Math.max(2, Math.round(len / step));
+    const nx = (y1 - y0) / len;
+    const ny = -(x1 - x0) / len;
+    for (let i = first ? 0 : 1; i <= n; i++) {
+      const t = i / n;
+      const endFade = Math.min(1, Math.min(t, 1 - t) * 6); // calm corners
+      const off = rng.noise() * rag * endFade;
+      const x = x0 + (x1 - x0) * t + nx * off;
+      const y = y0 + (y1 - y0) * t + ny * off;
+      if (first && i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+  };
+  edge(r.x, r.y, r.x + r.w, r.y, true);
+  edge(r.x + r.w, r.y, r.x + r.w, r.y + r.h, false);
+  edge(r.x + r.w, r.y + r.h, r.x, r.y + r.h, false);
+  edge(r.x, r.y + r.h, r.x, r.y, false);
+  ctx.closePath();
+}
+
+export interface SilkPanelOptions {
+  seed?: number;
+  alpha?: number;
+  rag?: number;
+  /** darker aged silk */
+  dark?: boolean;
+  /** paint the double ink border line */
+  border?: boolean;
+  /** silk weave visibility */
+  weave?: number;
+}
+
+/** Aged translucent silk panel with deckled edges and faint weave. */
+export function silkPanel(
+  ctx: CanvasRenderingContext2D,
+  r: Rect,
+  o: SilkPanelOptions = {},
+): void {
+  const seed = o.seed ?? 1;
+  const alpha = o.alpha ?? 0.8;
+  ctx.save();
+  deckledPath(ctx, r, seed, o.rag ?? 3);
+  ctx.clip();
+  // ground wash — slightly graded so it reads painted, not flat
+  const grad = ctx.createLinearGradient(r.x, r.y, r.x + r.w * 0.25, r.y + r.h);
+  grad.addColorStop(0, css(o.dark ? SILK_DARK : SILK, alpha));
+  grad.addColorStop(1, css(o.dark ? 0xa8967a : SILK_DARK, alpha * 0.96));
+  ctx.fillStyle = grad;
+  ctx.fillRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8);
+  // weave: sparse warp/weft lines
+  const weave = o.weave ?? 0.5;
+  if (weave > 0) {
+    ctx.globalAlpha = 0.05 * weave * alpha;
+    ctx.strokeStyle = css(INK_MID);
+    ctx.lineWidth = 0.6;
+    for (let y = r.y + 2.5; y < r.y + r.h; y += 3.4) {
+      ctx.beginPath();
+      ctx.moveTo(r.x, y);
+      ctx.lineTo(r.x + r.w, y);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 0.035 * weave * alpha;
+    for (let x = r.x + 2.5; x < r.x + r.w; x += 3.4) {
+      ctx.beginPath();
+      ctx.moveTo(x, r.y);
+      ctx.lineTo(x, r.y + r.h);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  // mottled age spots
+  const rng = new Rng((seed * 69069 + 12345) >>> 0);
+  ctx.globalAlpha = 0.045 * alpha;
+  ctx.fillStyle = css(0x8a7454);
+  const spots = Math.round((r.w * r.h) / 9000);
+  for (let i = 0; i < spots; i++) {
+    const sx = r.x + rng.next() * r.w;
+    const sy = r.y + rng.next() * r.h;
+    const sr = 3 + rng.next() * 9;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  // ink border — hand-drawn double line just inside the deckle
+  if (o.border !== false) {
+    const inset = 5;
+    const b: Rect = { x: r.x + inset, y: r.y + inset, w: r.w - inset * 2, h: r.h - inset * 2 };
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    deckledPath(ctx, b, seed + 7, 1.2);
+    ctx.strokeStyle = css(INK, 0.75);
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+export interface SealStampOptions {
+  /** 'yin' = cinnabar field, silk characters (default). 'yang' = silk field, cinnabar characters. */
+  mode?: 'yin' | 'yang';
+  seed?: number;
+  /** 0..1 outer glow strength (gold) */
+  glow?: number;
+  glowColor?: string;
+  /** pressed-down state */
+  pressed?: boolean;
+  /** hover lift */
+  lift?: boolean;
+  alpha?: number;
+  /** vertical text instead of horizontal for 2 chars */
+  vertical?: boolean;
+  /** override character ink color */
+  charColor?: string;
+}
+
+/**
+ * Seal stamp — chars pressed in seal paste. `x,y` is top-left; `h` the
+ * stamp height; width adapts to the char count. Returns the stamp rect.
+ */
+export function sealStamp(
+  ctx: CanvasRenderingContext2D,
+  chars: string,
+  x: number,
+  y: number,
+  h: number,
+  o: SealStampOptions = {},
+): Rect {
+  const n = Math.max(1, [...chars].length);
+  const vertical = o.vertical ?? false;
+  const w = vertical ? h : n === 1 ? h : h * (0.52 * n + 0.42);
+  const rect: Rect = vertical ? { x, y, w, h: h * (0.52 * n + 0.42) } : { x, y, w, h };
+  const seed = o.seed ?? 3;
+  const mode = o.mode ?? 'yin';
+  const lift = o.lift ? 3 : 0;
+  const alpha = o.alpha ?? 1;
+  const press = o.pressed ? 1 : 0;
+  const rx = rect.x;
+  const ry = rect.y - lift + press * 2;
+  const drawRect: Rect = { x: rx, y: ry, w: rect.w, h: rect.h };
+
+  ctx.save();
+  if (o.glow && o.glow > 0) {
+    ctx.save();
+    ctx.shadowColor = o.glowColor ?? css(GOLD, 0.85);
+    ctx.shadowBlur = 14 * o.glow;
+    deckledPath(ctx, drawRect, seed, 1.8);
+    ctx.fillStyle = css(GOLD, 0.14 * o.glow);
+    ctx.fill();
+    ctx.restore();
+  }
+  if (lift > 0) {
+    ctx.save();
+    deckledPath(ctx, { ...drawRect, y: drawRect.y + lift + 2 }, seed, 1.8);
+    ctx.fillStyle = css(INK, 0.22);
+    ctx.filter = 'blur(3px)';
+    ctx.fill();
+    ctx.restore();
+  }
+  // paste field
+  deckledPath(ctx, drawRect, seed, 2.2);
+  if (mode === 'yin') {
+    const g = ctx.createLinearGradient(rx, ry, rx + drawRect.w, ry + drawRect.h);
+    g.addColorStop(0, css(press ? CRIMSON_DEEP : CINNABAR, 0.94 * alpha));
+    g.addColorStop(1, css(press ? 0x581a12 : 0x943020, 0.94 * alpha));
+    ctx.fillStyle = g;
+  } else {
+    ctx.fillStyle = css(SILK, 0.92 * alpha);
+  }
+  ctx.fill();
+  // paste mottling — pin-holes where paste missed
+  const rng = new Rng((seed * 1103515245 + 12345) >>> 0);
+  ctx.save();
+  deckledPath(ctx, drawRect, seed, 2.2);
+  ctx.clip();
+  ctx.globalAlpha = 0.16 * alpha;
+  ctx.fillStyle = mode === 'yin' ? css(0x6a2014) : css(SILK_DARK);
+  for (let i = 0; i < 14; i++) {
+    ctx.beginPath();
+    ctx.arc(
+      rx + rng.next() * drawRect.w,
+      ry + rng.next() * drawRect.h,
+      0.8 + rng.next() * 2.4,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  // inner frame line
+  ctx.save();
+  const inset = Math.max(3, rect.h * 0.07);
+  deckledPath(
+    ctx,
+    { x: rx + inset, y: ry + inset, w: drawRect.w - inset * 2, h: drawRect.h - inset * 2 },
+    seed + 11,
+    1,
+  );
+  ctx.strokeStyle = mode === 'yin' ? css(SHELL_WHITE, 0.5 * alpha) : css(CINNABAR, 0.6 * alpha);
+  ctx.lineWidth = Math.max(1, rect.h * 0.028);
+  ctx.stroke();
+  ctx.restore();
+  // characters
+  const inkColor =
+    o.charColor ?? (mode === 'yin' ? css(SHELL_WHITE, 0.96 * alpha) : css(CINNABAR, 0.95 * alpha));
+  const cs = rect.h * (n === 1 ? 0.64 : 0.5);
+  if (vertical) {
+    let cy = ry + (drawRect.h - (cs * n + cs * 0.14 * (n - 1))) / 2;
+    for (const ch of chars) {
+      drawTextH(ctx, ch, rx + (drawRect.w - cs) / 2, cy, cs, {
+        color: inkColor,
+        jitterSeed: seed,
+        weight: 1.06,
+      });
+      cy += cs * 1.14;
+    }
+  } else {
+    const total = cs * n + cs * 0.1 * (n - 1);
+    let cx = rx + (drawRect.w - total) / 2;
+    for (const ch of chars) {
+      drawTextH(ctx, ch, cx, ry + (drawRect.h - cs) / 2, cs, {
+        color: inkColor,
+        jitterSeed: seed,
+        weight: 1.06,
+      });
+      cx += cs * 1.1;
+    }
+  }
+  ctx.restore();
+  return rect;
+}
+
+/** Free-hand ink line (reuses the glyph stroke painter). */
+export function inkStroke(
+  ctx: CanvasRenderingContext2D,
+  pts: [number, number][],
+  width: number,
+  color = KIT.ink,
+  seed = 5,
+  jitter = 1.2,
+): void {
+  paintStroke(ctx, pts, width, color, seed, jitter);
+}
+
+/** Painted triangle arrow (for review stepping). dir: -1 left, +1 right. */
+export function inkArrow(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  dir: -1 | 1,
+  color = KIT.ink,
+  seed = 9,
+): void {
+  const s = size / 2;
+  const tip: [number, number] = [cx + dir * s, cy];
+  const a: [number, number] = [cx - dir * s * 0.7, cy - s * 0.85];
+  const b: [number, number] = [cx - dir * s * 0.7, cy + s * 0.85];
+  paintStroke(ctx, [a, tip], size * 0.16, color, seed, 0.8);
+  paintStroke(ctx, [b, tip], size * 0.16, color, seed + 1, 0.8);
+  paintStroke(ctx, [a, b], size * 0.14, color, seed + 2, 0.8);
+}

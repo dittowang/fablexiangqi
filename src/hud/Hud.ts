@@ -1,0 +1,1011 @@
+/**
+ * Hud — the painted interface. Canvas-2D over the 3D frame, entirely in
+ * the gongbi language: aged silk panels, seal stamps, hand-pressed glyphs,
+ * ink and gold. Snapshot-driven: bus events mutate a state snapshot, and
+ * update(dt) repaints from it.
+ *
+ * Panels:
+ *  RIGHT       vertical 棋谱 move scroll (columns top→bottom, right→left)
+ *  LEFT-TOP    difficulty seal + 汉/楚 turn stamps + thinking spinner
+ *  LEFT-MID    evaluation silk strip (ink bleeds toward the losing side)
+ *  BOTTOM      seal-stamp buttons 悔棋|提示|复盘|新局|音
+ *  TOP CENTER  跳过 hint during the intro
+ *  plus start menu, end panel, review strip.
+ */
+import { bus } from '../core/events';
+import {
+  BLACK,
+  RED,
+  type Difficulty,
+  type GameResult,
+  type MatchPhase,
+  type RecordedMove,
+  type Side,
+} from '../core/types';
+import {
+  CHECK_PULSE,
+  CINNABAR,
+  GAMBOGE,
+  GOLD,
+  GOLD_BRIGHT,
+  GOLD_DEEP,
+  INK,
+  INK_MID,
+  INK_PALE,
+  MALACHITE_DEEP,
+  OCHRE,
+  SHELL_WHITE,
+  SILK,
+  SILK_DARK,
+} from '../core/palette';
+import { drawGlyph, drawTextH } from './sealGlyphs';
+import { KIT, css, deckledPath, inkArrow, inkStroke, sealStamp, silkPanel, type Rect } from './paintKit';
+
+export type HudAction =
+  | 'takeback'
+  | 'hint'
+  | 'review'
+  | 'newgame'
+  | 'sound'
+  | 'skip-intro'
+  | 'menu-easy'
+  | 'menu-medium'
+  | 'menu-hard'
+  | 'menu-resume'
+  | 'end-review'
+  | 'end-new'
+  | 'review-prev'
+  | 'review-next'
+  | 'review-exit';
+
+type HudScreen = 'menu' | 'play' | 'end' | 'review';
+
+interface HudStateSnapshot {
+  screen: HudScreen;
+  hasSave: boolean;
+  difficulty: Difficulty;
+  sideToMove: Side;
+  phase: MatchPhase;
+  intro: boolean;
+  thinking: boolean;
+  thinkDepth: number;
+  checkSide: Side | null;
+  result: GameResult | null;
+  moves: RecordedMove[];
+  evalTarget: number;
+  reviewPly: number;
+  reviewRecord: RecordedMove | null;
+  soundOn: boolean;
+  hintFlash: number;
+}
+
+const DIFF_CHAR: Record<Difficulty, string> = { easy: '初', medium: '中', hard: '高' };
+
+export class Hud {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private dpr = 1;
+  private visible = true;
+  private t = 0;
+  private evalShown = 0;
+  private scrollX = 0;
+  private scrollTarget = 0;
+  private hover: HudAction | null = null;
+  private pressed: HudAction | null = null;
+  private buttons: { id: HudAction; r: Rect }[] = [];
+  private textCache = new Map<string, HTMLCanvasElement>();
+  private scrollCache: { canvas: HTMLCanvasElement; key: string } | null = null;
+  private bestLineLabels: string[] = [];
+  private unsubs: (() => void)[] = [];
+
+  readonly state: HudStateSnapshot = {
+    screen: 'play',
+    hasSave: false,
+    difficulty: 'medium',
+    sideToMove: RED,
+    phase: 'development',
+    intro: false,
+    thinking: false,
+    thinkDepth: 0,
+    checkSide: null,
+    result: null,
+    moves: [],
+    evalTarget: 0,
+    reviewPly: 0,
+    reviewRecord: null,
+    soundOn: true,
+    hintFlash: 0,
+  };
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    canvas.style.position = 'fixed';
+    canvas.style.inset = '0';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.pointerEvents = 'none';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('hud: no 2d context');
+    this.ctx = ctx;
+    this.resize();
+    addEventListener('resize', this.resize);
+    this.subscribe();
+  }
+
+  dispose(): void {
+    removeEventListener('resize', this.resize);
+    for (const u of this.unsubs) u();
+    this.unsubs = [];
+  }
+
+  private resize = (): void => {
+    this.dpr = Math.min(devicePixelRatio || 1, 2.5);
+    this.canvas.width = Math.round(innerWidth * this.dpr);
+    this.canvas.height = Math.round(innerHeight * this.dpr);
+    this.scrollCache = null;
+  };
+
+  private subscribe(): void {
+    const s = this.state;
+    const on = bus.on.bind(bus);
+    this.unsubs.push(
+      on('game:new', (p) => {
+        s.screen = 'play';
+        s.difficulty = p.difficulty;
+        if (!p.resumed) s.moves = [];
+        s.result = null;
+        s.checkSide = null;
+        s.sideToMove = RED;
+        this.scrollCache = null;
+      }),
+      on('intro:start', () => (s.intro = true)),
+      on('intro:end', () => (s.intro = false)),
+      on('game:phase', (p) => (s.phase = p.phase)),
+      on('game:end', (p) => {
+        s.result = p.result;
+        s.screen = 'end';
+      }),
+      on('move:made', (p) => {
+        s.moves.push(p.record);
+        s.sideToMove = (1 - p.record.side) as Side;
+        this.scrollCache = null;
+      }),
+      on('move:undone', (p) => {
+        s.moves.splice(Math.max(0, s.moves.length - p.plies), p.plies);
+        s.sideToMove = (s.moves.length % 2) as Side;
+        s.checkSide = null;
+        this.scrollCache = null;
+      }),
+      on('check', (p) => (s.checkSide = p.side)),
+      on('check:cleared', () => (s.checkSide = null)),
+      on('ai:thinking', (p) => {
+        s.thinking = true;
+        s.thinkDepth = p.depth;
+      }),
+      on('ai:done', () => (s.thinking = false)),
+      on('eval:update', (p) => (s.evalTarget = p.scoreCp)),
+      on('hint', () => (s.hintFlash = 1.6)),
+      on('review:enter', () => {
+        s.screen = 'review';
+        s.reviewPly = s.moves.length;
+      }),
+      on('review:step', (p) => {
+        s.reviewPly = p.ply;
+        s.reviewRecord = p.record;
+      }),
+      on('review:exit', () => (s.screen = s.result ? 'end' : 'play')),
+      on('ui:sound', (p) => (s.soundOn = p.on)),
+    );
+  }
+
+  // -- public control ------------------------------------------------------
+
+  setVisible(onOff: boolean): void {
+    this.visible = onOff;
+    if (!onOff) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  showMenu(hasSave: boolean): void {
+    this.state.screen = 'menu';
+    this.state.hasSave = hasSave;
+  }
+
+  setBestLineLabels(labels: string[]): void {
+    this.bestLineLabels = labels;
+  }
+
+  hitTest(x: number, y: number): HudAction | null {
+    for (const b of this.buttons) {
+      if (x >= b.r.x && x <= b.r.x + b.r.w && y >= b.r.y && y <= b.r.y + b.r.h) return b.id;
+    }
+    return null;
+  }
+
+  pointerMove(x: number, y: number): void {
+    this.hover = this.hitTest(x, y);
+  }
+
+  pointerDown(x: number, y: number): void {
+    this.pressed = this.hitTest(x, y);
+  }
+
+  /** returns the activated action, if press and release landed on it */
+  pointerUp(x: number, y: number): HudAction | null {
+    const a = this.hitTest(x, y);
+    const hit = a && a === this.pressed ? a : null;
+    this.pressed = null;
+    return hit;
+  }
+
+  // -- frame ---------------------------------------------------------------
+
+  update(dt: number): void {
+    this.t += dt;
+    const s = this.state;
+    // eval spring
+    const k = 1 - Math.exp(-dt * 3.2);
+    this.evalShown += (s.evalTarget - this.evalShown) * k;
+    this.scrollX += (this.scrollTarget - this.scrollX) * (1 - Math.exp(-dt * 6));
+    if (s.hintFlash > 0) s.hintFlash = Math.max(0, s.hintFlash - dt);
+    if (!this.visible) return;
+    this.render();
+  }
+
+  private render(): void {
+    const ctx = this.ctx;
+    const W = this.canvas.width / this.dpr;
+    const H = this.canvas.height / this.dpr;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    this.buttons = [];
+    const u = Math.max(0.62, Math.min(W / 1500, H / 940));
+    const s = this.state;
+
+    switch (s.screen) {
+      case 'menu':
+        this.renderMenu(W, H, u);
+        break;
+      case 'end':
+        this.renderPlayChrome(W, H, u, false);
+        this.renderEnd(W, H, u);
+        break;
+      case 'review':
+        this.renderPlayChrome(W, H, u, false);
+        this.renderReviewStrip(W, H, u);
+        break;
+      default:
+        this.renderPlayChrome(W, H, u, true);
+        break;
+    }
+  }
+
+  // -- play chrome ---------------------------------------------------------
+
+  private renderPlayChrome(W: number, H: number, u: number, withButtons: boolean): void {
+    this.renderLeftPanel(W, H, u);
+    this.renderEvalBar(W, H, u);
+    this.renderMoveScroll(W, H, u);
+    if (withButtons) this.renderButtons(W, H, u);
+    if (this.state.intro && withButtons) this.renderSkipHint(W, H, u);
+  }
+
+  private renderLeftPanel(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    const s = this.state;
+    const px = 14 * u;
+    const py = 14 * u;
+    const pw = 128 * u;
+    const ph = 208 * u;
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 21, alpha: 0.78, weave: 0.6 });
+
+    // difficulty seal
+    const ds = 52 * u;
+    sealStamp(ctx, DIFF_CHAR[s.difficulty], px + (pw - ds) / 2, py + 14 * u, ds, {
+      seed: 41,
+      alpha: 0.96,
+    });
+
+    // turn stamps 汉 / 楚
+    const ts = 42 * u;
+    const gap = 14 * u;
+    const tx = px + (pw - ts * 2 - gap) / 2;
+    const ty = py + 14 * u + ds + 16 * u;
+    const pulse = 0.5 + 0.5 * Math.sin(this.t * 3.4);
+    const checkPulse = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(this.t * 7));
+    const glowFor = (side: Side): { glow: number; color?: string } => {
+      if (s.checkSide === side) return { glow: checkPulse, color: css(CHECK_PULSE, 0.9) };
+      if (s.sideToMove === side) return { glow: 0.55 + 0.35 * pulse };
+      return { glow: 0 };
+    };
+    const checkRing = (rx: number, ry: number, side: Side): void => {
+      if (s.checkSide !== side) return;
+      const ringR = 6 * u + 3 * u * checkPulse;
+      ctx.save();
+      ctx.globalAlpha = 0.35 + 0.5 * checkPulse;
+      deckledPath(
+        ctx,
+        { x: rx - ringR, y: ry - ringR, w: ts + ringR * 2, h: ts + ringR * 2 },
+        47,
+        2,
+      );
+      ctx.strokeStyle = css(CHECK_PULSE, 0.95);
+      ctx.lineWidth = 3 * u;
+      ctx.stroke();
+      ctx.restore();
+    };
+    const gr = glowFor(RED);
+    sealStamp(ctx, '汉', tx, ty, ts, {
+      seed: 42,
+      glow: gr.glow,
+      glowColor: gr.color,
+      alpha: s.sideToMove === RED ? 1 : 0.75,
+    });
+    checkRing(tx, ty, RED);
+    const gb = glowFor(BLACK);
+    sealStamp(ctx, '楚', tx + ts + gap, ty, ts, {
+      seed: 43,
+      mode: 'yang',
+      charColor: css(INK, s.sideToMove === BLACK ? 0.98 : 0.85),
+      glow: gb.glow,
+      glowColor: gb.color ?? css(GOLD, 0.75),
+      alpha: s.sideToMove === BLACK ? 1 : 0.8,
+    });
+    checkRing(tx + ts + gap, ty, BLACK);
+
+    // thinking spinner — ink dabs circling like a loaded brush
+    const sy = ty + ts + 30 * u;
+    if (s.thinking) {
+      const cx = px + pw / 2;
+      const rr = 13 * u;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const phase = (this.t * 1.4 - i / 8) % 1;
+        const al = 0.12 + 0.55 * (phase < 0 ? phase + 1 : phase);
+        ctx.fillStyle = css(INK, al);
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * rr, sy + Math.sin(a) * rr, 2.6 * u + 0.9 * u * al, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (s.hintFlash > 0) {
+      const al = Math.min(1, s.hintFlash);
+      sealStamp(ctx, '示', px + (pw - 30 * u) / 2, sy - 15 * u, 30 * u, {
+        seed: 44,
+        mode: 'yang',
+        alpha: al,
+        glow: al * 0.8,
+      });
+    }
+  }
+
+  private renderEvalBar(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    const bx = 32 * u;
+    const by = 248 * u;
+    const bw = 26 * u;
+    const bh = Math.min(H - by - 120 * u, 340 * u);
+    if (bh < 120 * u) return;
+
+    // silk strip
+    silkPanel(
+      ctx,
+      { x: bx - 6 * u, y: by - 8 * u, w: bw + 12 * u, h: bh + 16 * u },
+      { seed: 31, alpha: 0.82, weave: 0.8, rag: 2.2 },
+    );
+
+    // ink bleeds toward the losing side; red side is the bottom.
+    const score = Math.max(-420, Math.min(420, this.evalShown));
+    const tEdge = 0.5 - score / 840; // 0 = all silk (red crushing), 1 = all ink
+    const edgeY = by + bh * tEdge;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(bx, by, bw, bh);
+    ctx.clip();
+    // cinnabar wash lower half base
+    const washG = ctx.createLinearGradient(0, by, 0, by + bh);
+    washG.addColorStop(0, css(SILK, 0.25));
+    washG.addColorStop(1, css(CINNABAR, 0.4));
+    ctx.fillStyle = washG;
+    ctx.fillRect(bx, by, bw, bh);
+    // ink mass from top with diffused noisy boundary
+    const layers = 4;
+    for (let l = 0; l < layers; l++) {
+      const spread = (l / (layers - 1)) * 10 * u;
+      ctx.fillStyle = css(INK, l === 0 ? 0.88 : 0.26 - l * 0.04);
+      ctx.beginPath();
+      ctx.moveTo(bx - 2, by - 2);
+      ctx.lineTo(bx + bw + 2, by - 2);
+      // noisy bleed edge, slow drift
+      const seg = 7;
+      for (let i = seg; i >= 0; i--) {
+        const xx = bx + (i / seg) * bw;
+        const n =
+          Math.sin(i * 2.1 + this.t * 0.7 + l * 1.7) * 3.4 * u +
+          Math.sin(i * 4.7 - this.t * 0.45 + l) * 2.2 * u;
+        ctx.lineTo(xx, edgeY + spread + n);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    // hanging ink tendrils
+    for (let i = 0; i < 3; i++) {
+      const xx = bx + bw * (0.22 + i * 0.28);
+      const len = (7 + 5 * Math.sin(this.t * 0.5 + i * 2.4)) * u;
+      ctx.strokeStyle = css(INK, 0.3);
+      ctx.lineWidth = 2.4 * u;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(xx, edgeY + 2 * u);
+      ctx.quadraticCurveTo(xx + 2 * u, edgeY + len * 0.6, xx - 1.5 * u, edgeY + len + 8 * u);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // center notch + side glyphs
+    inkStroke(
+      ctx,
+      [
+        [bx - 4 * u, by + bh / 2],
+        [bx + bw + 4 * u, by + bh / 2],
+      ],
+      1.6 * u,
+      css(GOLD_DEEP, 0.8),
+      77,
+      0.6,
+    );
+    drawGlyph(this.ctx, '楚', bx + bw / 2 - 8 * u, by - 26 * u, 16 * u, {
+      color: KIT.inkSoft,
+      jitterSeed: 5,
+    });
+    drawGlyph(this.ctx, '汉', bx + bw / 2 - 8 * u, by + bh + 8 * u, 16 * u, {
+      color: css(CINNABAR, 0.85),
+      jitterSeed: 5,
+    });
+  }
+
+  // -- move scroll ---------------------------------------------------------
+
+  private renderMoveScroll(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    const s = this.state;
+    const pw = 168 * u;
+    const px = W - pw - 12 * u;
+    const py = 64 * u;
+    const ph = H - py - 130 * u;
+    if (ph < 160 * u) return;
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 51, alpha: 0.78, weave: 0.7 });
+
+    // heading 棋谱 (棋 + 谱 not authored → use 棋局)
+    drawTextH(ctx, '棋局', px + pw / 2 - 21 * u, py + 10 * u, 20 * u, {
+      color: css(GOLD_DEEP, 0.9),
+      jitterSeed: 8,
+    });
+    inkStroke(
+      ctx,
+      [
+        [px + 16 * u, py + 36 * u],
+        [px + pw - 16 * u, py + 36 * u],
+      ],
+      1.2 * u,
+      css(INK, 0.4),
+      52,
+      1,
+    );
+
+    const inner: Rect = {
+      x: px + 12 * u,
+      y: py + 44 * u,
+      w: pw - 24 * u,
+      h: ph - 56 * u,
+    };
+    this.renderScrollContent(inner, u);
+  }
+
+  private renderScrollContent(inner: Rect, u: number): void {
+    const s = this.state;
+    const glyph = 19 * u;
+    const numH = 12 * u;
+    const entryH = numH + glyph * 4 + glyph * 0.42 + 10 * u;
+    const colW = 38 * u;
+    const perCol = Math.max(2, Math.floor(inner.h / entryH));
+    const nCols = Math.max(1, Math.ceil(s.moves.length / perCol));
+    const totalW = nCols * colW;
+    // newest column must be visible: columns run right→left
+    this.scrollTarget = Math.max(0, totalW - inner.w);
+    const dpr = this.dpr;
+    const key = `${s.moves.length}|${Math.round(this.scrollX)}|${Math.round(inner.w)}x${Math.round(inner.h)}|${u.toFixed(2)}`;
+    if (!this.scrollCache || this.scrollCache.key !== key) {
+      const cv = this.scrollCache?.canvas ?? document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(inner.w * dpr));
+      cv.height = Math.max(1, Math.round(inner.h * dpr));
+      const c = cv.getContext('2d');
+      if (!c) return;
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.clearRect(0, 0, inner.w, inner.h);
+
+      for (let i = 0; i < s.moves.length; i++) {
+        const rec = s.moves[i];
+        const col = Math.floor(i / perCol);
+        const row = i % perCol;
+        // column 0 sits at the right edge; higher columns extend left
+        const cx = inner.w - colW * (col + 1) + this.scrollX + 4 * u;
+        if (cx + colW < -colW || cx > inner.w + colW) continue;
+        const cy = row * entryH;
+        const newest = i === s.moves.length - 1;
+        const newestCol = col === Math.ceil(s.moves.length / perCol) - 1;
+        if (newestCol) {
+          c.fillStyle = css(GAMBOGE, 0.1);
+          c.fillRect(cx - 3 * u, 0, colW - 2 * u, inner.h);
+        }
+        // move number, small seal digits
+        const numStr = String(i + 1);
+        drawTextH(c, numStr, cx + (colW - numStr.length * 8.4 * u) / 2 - 2 * u, cy, numH, {
+          color: css(GOLD_DEEP, 0.85),
+          jitterSeed: 60 + i,
+          gap: 1.5 * u,
+        });
+        // vertical label
+        const color =
+          rec.side === RED ? css(CINNABAR, newest ? 1 : 0.88) : css(INK, newest ? 0.95 : 0.8);
+        let gy = cy + numH + 4 * u;
+        const chars = [...rec.label];
+        for (let j = 0; j < chars.length; j++) {
+          const ch = chars[j];
+          const digit = ch >= '0' && ch <= '9';
+          const sz = glyph * (chars.length > 4 ? 0.85 : 1);
+          drawGlyph(c, ch, cx + (colW - 6 * u - sz) / 2, digit ? gy - sz * 0.1 : gy, sz, {
+            color,
+            jitterSeed: 60 + i * 7 + j,
+            weight: 1.05,
+          });
+          gy += digit ? sz * 0.74 : sz * 1.06;
+        }
+        // check marker
+        if (rec.check) {
+          c.fillStyle = css(CHECK_PULSE, 0.9);
+          c.beginPath();
+          c.arc(cx + colW - 9 * u, cy + numH + 2 * u, 2.4 * u, 0, Math.PI * 2);
+          c.fill();
+        }
+        if (newest) {
+          inkStroke(
+            c,
+            [
+              [cx + 5 * u, gy + 3 * u],
+              [cx + colW - 11 * u, gy + 3 * u],
+            ],
+            1.6 * u,
+            css(GOLD, 0.9),
+            90 + i,
+            0.8,
+          );
+        }
+      }
+      // parchment fade where columns run off the panel
+      const fade = 20 * u;
+      const newestX = inner.w - colW * nCols + this.scrollX;
+      const oldestRight = inner.w + this.scrollX;
+      if (newestX < -1) {
+        const g = c.createLinearGradient(0, 0, fade, 0);
+        g.addColorStop(0, 'rgba(0,0,0,1)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        c.globalCompositeOperation = 'destination-out';
+        c.fillStyle = g;
+        c.fillRect(0, 0, fade, inner.h);
+        c.globalCompositeOperation = 'source-over';
+      }
+      if (oldestRight > inner.w + 1) {
+        const g = c.createLinearGradient(inner.w - fade, 0, inner.w, 0);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(0,0,0,1)');
+        c.globalCompositeOperation = 'destination-out';
+        c.fillStyle = g;
+        c.fillRect(inner.w - fade, 0, fade, inner.h);
+        c.globalCompositeOperation = 'source-over';
+      }
+      // bottom fade — soft parchment end
+      const gb = c.createLinearGradient(0, inner.h - fade, 0, inner.h);
+      gb.addColorStop(0, 'rgba(0,0,0,0)');
+      gb.addColorStop(1, 'rgba(0,0,0,0.55)');
+      c.globalCompositeOperation = 'destination-out';
+      c.fillStyle = gb;
+      c.fillRect(0, inner.h - fade, inner.w, fade);
+      c.globalCompositeOperation = 'source-over';
+      this.scrollCache = { canvas: cv, key };
+    }
+    this.ctx.drawImage(this.scrollCache.canvas, inner.x, inner.y, inner.w, inner.h);
+  }
+
+  // -- buttons -------------------------------------------------------------
+
+  private renderButtons(W: number, H: number, u: number): void {
+    const h = 44 * u;
+    const gap = 16 * u;
+    const defs: { id: HudAction; chars: string }[] = [
+      { id: 'takeback', chars: '悔棋' },
+      { id: 'hint', chars: '提示' },
+      { id: 'review', chars: '复盘' },
+      { id: 'newgame', chars: '新局' },
+      { id: 'sound', chars: '音' },
+    ];
+    const widths = defs.map((d) => ([...d.chars].length === 1 ? h : h * (0.52 * 2 + 0.42)));
+    const total = widths.reduce((a, b) => a + b, 0) + gap * (defs.length - 1);
+    let x = (W - total) / 2;
+    const y = H - h - 22 * u;
+    for (let i = 0; i < defs.length; i++) {
+      const d = defs[i];
+      const r = sealStamp(this.ctx, d.chars, x, y, h, {
+        seed: 70 + i,
+        mode: 'yin',
+        lift: this.hover === d.id && this.pressed !== d.id,
+        pressed: this.pressed === d.id,
+        glow: this.hover === d.id ? 0.8 : 0,
+        alpha: 0.94,
+      });
+      if (d.id === 'sound' && !this.state.soundOn) {
+        inkStroke(
+          this.ctx,
+          [
+            [r.x + 8 * u, r.y + r.h - 8 * u],
+            [r.x + r.w - 8 * u, r.y + 8 * u],
+          ],
+          3.4 * u,
+          css(INK, 0.85),
+          99,
+          1.4,
+        );
+      }
+      this.buttons.push({ id: d.id, r: { x: r.x, y: r.y - 4, w: r.w, h: r.h + 8 } });
+      x += widths[i] + gap;
+    }
+  }
+
+  private renderSkipHint(W: number, H: number, u: number): void {
+    const w = 108 * u;
+    const h = 40 * u;
+    const x = (W - w) / 2;
+    const y = 16 * u;
+    const pulse = 0.72 + 0.28 * Math.sin(this.t * 2.6);
+    this.ctx.save();
+    this.ctx.globalAlpha = pulse;
+    silkPanel(this.ctx, { x, y, w, h }, { seed: 81, alpha: 0.85, weave: 0.4, rag: 2 });
+    drawTextH(this.ctx, '跳过', x + (w - 52 * u) / 2, y + (h - 24 * u) / 2, 24 * u, {
+      color: KIT.ink,
+      jitterSeed: 12,
+    });
+    this.ctx.restore();
+    this.buttons.push({ id: 'skip-intro', r: { x, y, w, h } });
+  }
+
+  // -- menu ----------------------------------------------------------------
+
+  private renderMenu(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    // ink wash vignette
+    const g = ctx.createRadialGradient(W / 2, H * 0.44, H * 0.2, W / 2, H * 0.5, H * 0.85);
+    g.addColorStop(0, css(INK, 0.28));
+    g.addColorStop(1, css(INK, 0.55));
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    // timber title plaque
+    const pw = 620 * u;
+    const ph = 168 * u;
+    const px = (W - pw) / 2;
+    const py = H * 0.3 - ph / 2;
+    ctx.save();
+    deckledPath(ctx, { x: px, y: py, w: pw, h: ph }, 91, 2.5);
+    const wood = ctx.createLinearGradient(0, py, 0, py + ph);
+    wood.addColorStop(0, css(0x7c5c3a));
+    wood.addColorStop(0.5, css(0x5a4028));
+    wood.addColorStop(1, css(0x3a2a1a));
+    ctx.fillStyle = wood;
+    ctx.fill();
+    ctx.clip();
+    // grain
+    for (let i = 0; i < 7; i++) {
+      const yy = py + (i + 0.5) * (ph / 7);
+      inkStroke(
+        ctx,
+        [
+          [px + 8 * u, yy + Math.sin(i * 2.2) * 4 * u],
+          [px + pw * 0.35, yy + Math.sin(i * 3.1) * 6 * u],
+          [px + pw * 0.7, yy - Math.sin(i * 1.7) * 5 * u],
+          [px + pw - 8 * u, yy + Math.sin(i * 2.8) * 4 * u],
+        ],
+        1.4 * u,
+        css(INK, 0.18),
+        120 + i,
+        2,
+      );
+    }
+    ctx.restore();
+    // double gold frame
+    for (const inset of [6 * u, 12 * u]) {
+      deckledPath(
+        ctx,
+        { x: px + inset, y: py + inset, w: pw - inset * 2, h: ph - inset * 2 },
+        95,
+        1.2,
+      );
+      ctx.strokeStyle = css(inset < 8 * u ? GOLD : GOLD_DEEP, 0.8);
+      ctx.lineWidth = inset < 8 * u ? 2.2 * u : 1.2 * u;
+      ctx.stroke();
+    }
+    // title 楚河汉界 in gold
+    const ts = 108 * u;
+    let tx = px + (pw - ts * 4 - ts * 0.18 * 3) / 2;
+    const chars = '楚河汉界';
+    let ci = 0;
+    for (const ch of chars) {
+      drawGlyph(ctx, ch, tx, py + (ph - ts) / 2, ts, {
+        color: css(GOLD_BRIGHT, 0.96),
+        jitterSeed: 30 + ci,
+        weight: 1.02,
+      });
+      tx += ts * 1.18;
+      ci++;
+    }
+
+    // difficulty seals
+    const ss = 78 * u;
+    const gap = 46 * u;
+    const total = ss * 3 + gap * 2;
+    let sx = (W - total) / 2;
+    const sy = H * 0.55;
+    const seals: { id: HudAction; ch: string }[] = [
+      { id: 'menu-easy', ch: '初' },
+      { id: 'menu-medium', ch: '中' },
+      { id: 'menu-hard', ch: '高' },
+    ];
+    for (let i = 0; i < seals.length; i++) {
+      const d = seals[i];
+      const r = sealStamp(this.ctx, d.ch, sx, sy, ss, {
+        seed: 130 + i,
+        lift: this.hover === d.id && this.pressed !== d.id,
+        pressed: this.pressed === d.id,
+        glow: this.hover === d.id ? 0.7 : 0.12,
+        alpha: 0.97,
+      });
+      this.buttons.push({ id: d.id, r });
+      sx += ss + gap;
+    }
+
+    // resume seal when a save exists
+    if (this.state.hasSave) {
+      const rs = 52 * u;
+      const rw = rs * (0.52 * 2 + 0.42);
+      const rx = (W - rw) / 2;
+      const ry = sy + ss + 42 * u;
+      const r = sealStamp(this.ctx, '复局', rx, ry, rs, {
+        seed: 140,
+        mode: 'yang',
+        lift: this.hover === 'menu-resume' && this.pressed !== 'menu-resume',
+        pressed: this.pressed === 'menu-resume',
+        glow: this.hover === 'menu-resume' ? 0.6 : 0,
+        alpha: 0.95,
+      });
+      this.buttons.push({ id: 'menu-resume', r });
+    }
+  }
+
+  // -- end panel -----------------------------------------------------------
+
+  private resultChar(): { ch: string; color: string } {
+    const r = this.state.result;
+    if (!r || r.winner === -1) return { ch: '和', color: css(GOLD_DEEP, 0.95) };
+    return r.winner === RED
+      ? { ch: '勝', color: css(CINNABAR, 0.97) }
+      : { ch: '敗', color: css(INK, 0.94) };
+  }
+
+  private reasonText(): string {
+    const r = this.state.result;
+    if (!r) return '';
+    switch (r.reason) {
+      case 'checkmate':
+        return r.winner === RED ? '將死' : '帥死';
+      case 'stalemate':
+        return '困死';
+      case 'perpetual-check':
+        return '长將';
+      case 'resign':
+        return '投子';
+      default:
+        return '和棋';
+    }
+  }
+
+  private renderEnd(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    ctx.fillStyle = css(INK, 0.34);
+    ctx.fillRect(0, 0, W, H);
+    const pw = 480 * u;
+    const ph = 380 * u;
+    const px = (W - pw) / 2;
+    const py = (H - ph) / 2 - 14 * u;
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 151, alpha: 0.94, weave: 0.7, rag: 4 });
+
+    const { ch, color } = this.resultChar();
+    drawGlyph(ctx, ch, px + (pw - 180 * u) / 2, py + 34 * u, 180 * u, {
+      color,
+      jitterSeed: 61,
+      weight: 1.1,
+    });
+    // reason line
+    const reason = this.reasonText();
+    const rs = 30 * u;
+    drawTextH(ctx, reason, px + (pw - reason.length * rs * 1.12) / 2, py + 232 * u, rs, {
+      color: KIT.inkSoft,
+      jitterSeed: 62,
+    });
+    // buttons
+    const bh = 48 * u;
+    const bw = bh * (0.52 * 2 + 0.42);
+    const gap = 34 * u;
+    let bx = px + (pw - bw * 2 - gap) / 2;
+    const by = py + ph - bh - 30 * u;
+    const defs: { id: HudAction; chars: string }[] = [
+      { id: 'end-review', chars: '复盘' },
+      { id: 'end-new', chars: '新局' },
+    ];
+    for (let i = 0; i < defs.length; i++) {
+      const d = defs[i];
+      const r = sealStamp(ctx, d.chars, bx, by, bh, {
+        seed: 160 + i,
+        lift: this.hover === d.id && this.pressed !== d.id,
+        pressed: this.pressed === d.id,
+        glow: this.hover === d.id ? 0.6 : 0,
+        alpha: 0.96,
+      });
+      this.buttons.push({ id: d.id, r });
+      bx += bw + gap;
+    }
+  }
+
+  // -- review strip --------------------------------------------------------
+
+  private annotationOf(rec: RecordedMove | null): { ch: string; color: string } | null {
+    if (!rec?.quality) return null;
+    switch (rec.quality) {
+      case 'strong':
+        return { ch: '妙', color: css(GOLD, 0.95) };
+      case 'inaccuracy':
+        return { ch: '缓', color: css(OCHRE, 0.95) };
+      case 'blunder':
+        return { ch: '失', color: css(CHECK_PULSE, 0.95) };
+      default:
+        return null;
+    }
+  }
+
+  private renderReviewStrip(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    const s = this.state;
+    const pw = 620 * u;
+    const ph = 96 * u;
+    const px = (W - pw) / 2;
+    const py = H - ph - 18 * u;
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 171, alpha: 0.88, weave: 0.6 });
+
+    // step arrows
+    const asz = 34 * u;
+    const ay = py + 30 * u;
+    const mkArrow = (id: HudAction, cx: number, dir: -1 | 1): void => {
+      const hovered = this.hover === id;
+      inkArrow(
+        ctx,
+        cx,
+        ay,
+        asz * (hovered ? 1.12 : 1),
+        dir,
+        hovered ? css(CINNABAR, 0.95) : KIT.ink,
+        180 + dir,
+      );
+      this.buttons.push({
+        id,
+        r: { x: cx - asz, y: ay - asz, w: asz * 2, h: asz * 2 },
+      });
+    };
+    mkArrow('review-prev', px + 52 * u, -1);
+    mkArrow('review-next', px + pw - 96 * u, 1);
+
+    // ply counter  "12/24" in seal digits
+    const total = s.moves.length;
+    const counter = `${s.reviewPly}`;
+    const cs = 21 * u;
+    const cx0 = px + pw / 2 - 60 * u;
+    let cx = cx0;
+    cx += drawTextH(ctx, counter, cx, ay - cs / 2, cs, {
+      color: KIT.ink,
+      jitterSeed: 71,
+      gap: 2 * u,
+    });
+    inkStroke(
+      ctx,
+      [
+        [cx + 6 * u, ay + cs * 0.45],
+        [cx + 16 * u, ay - cs * 0.5],
+      ],
+      2 * u,
+      KIT.inkSoft,
+      182,
+      0.8,
+    );
+    drawTextH(ctx, String(total), cx + 22 * u, ay - cs / 2, cs, {
+      color: KIT.inkSoft,
+      jitterSeed: 72,
+      gap: 2 * u,
+    });
+
+    // annotation stamp for current move
+    const ann = this.annotationOf(s.reviewRecord);
+    if (ann) {
+      sealStamp(ctx, ann.ch, px + pw / 2 + 76 * u, py + 12 * u, 38 * u, {
+        seed: 175,
+        mode: 'yang',
+        charColor: ann.color,
+        alpha: 0.96,
+      });
+    }
+    // current move label left of counter
+    if (s.reviewRecord) {
+      const color = s.reviewRecord.side === RED ? css(CINNABAR, 0.95) : KIT.ink;
+      drawTextH(ctx, s.reviewRecord.label, px + pw / 2 - 200 * u, ay - 13 * u, 24 * u, {
+        color,
+        jitterSeed: 73,
+      });
+    }
+
+    // best line row
+    if (this.bestLineLabels.length) {
+      let lx = px + 40 * u;
+      const ly = py + ph - 30 * u;
+      drawGlyph(ctx, '妙', lx - 22 * u, ly - 2 * u, 17 * u, {
+        color: css(GOLD_DEEP, 0.9),
+        jitterSeed: 74,
+      });
+      for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
+        const lbl = this.bestLineLabels[i];
+        const color = i % 2 === 0 ? css(CINNABAR, 0.8) : css(INK, 0.72);
+        lx += drawTextH(ctx, lbl, lx + 8 * u, ly, 16 * u, {
+          color,
+          jitterSeed: 75 + i,
+          gap: 1.6 * u,
+        });
+        lx += 18 * u;
+      }
+    }
+
+    // exit — small ink cross top-right
+    const ex = px + pw - 20 * u;
+    const ey = py + 16 * u;
+    const ehov = this.hover === 'review-exit';
+    inkStroke(
+      ctx,
+      [
+        [ex - 7 * u, ey - 7 * u],
+        [ex + 7 * u, ey + 7 * u],
+      ],
+      2.4 * u,
+      ehov ? css(CINNABAR, 0.95) : KIT.inkSoft,
+      190,
+      0.8,
+    );
+    inkStroke(
+      ctx,
+      [
+        [ex + 7 * u, ey - 7 * u],
+        [ex - 7 * u, ey + 7 * u],
+      ],
+      2.4 * u,
+      ehov ? css(CINNABAR, 0.95) : KIT.inkSoft,
+      191,
+      0.8,
+    );
+    this.buttons.push({
+      id: 'review-exit',
+      r: { x: ex - 14 * u, y: ey - 14 * u, w: 28 * u, h: 28 * u },
+    });
+  }
+}

@@ -7,6 +7,7 @@
  */
 import * as THREE from 'three';
 import { CAMERA } from '../core/config';
+import { visualRng } from '../core/rng';
 import type { CameraPose, CameraPreset } from '../core/testApi';
 
 const DEG = Math.PI / 180;
@@ -18,6 +19,17 @@ interface SpringState {
   target: THREE.Vector3;
 }
 
+export interface CutOptions {
+  /** auto-release (spring back to the previous pose) after this many seconds */
+  holdS?: number;
+  /** while held, user orbit/zoom input is ignored */
+  lock?: boolean;
+}
+
+function cloneState(s: SpringState): SpringState {
+  return { azimuth: s.azimuth, pitch: s.pitch, distance: s.distance, target: s.target.clone() };
+}
+
 export class CameraRig {
   readonly camera: THREE.PerspectiveCamera;
   /** spring goal */
@@ -27,6 +39,10 @@ export class CameraRig {
   private vel = { azimuth: 0, pitch: 0, distance: 0, target: new THREE.Vector3() };
   /** while an event cut holds the camera, user input is ignored */
   private locked = false;
+  /** previous-pose stack for cutTo/pushPose (spring return, never a hard cut) */
+  private poseStack: SpringState[] = [];
+  /** pending timed callbacks (cut holds, push-in returns), ticked by update */
+  private timers: { t: number; fn: () => void }[] = [];
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(CAMERA.fov, aspect, CAMERA.near, CAMERA.far);
@@ -39,6 +55,23 @@ export class CameraRig {
     this.goal = { ...init, target: init.target.clone() };
     this.cur = { ...init, target: init.target.clone() };
     this.apply();
+    // debug hooks for capture choreography verification (__fx.debug.camera)
+    if (typeof window !== 'undefined') {
+      queueMicrotask(() => {
+        const w = window as Window & { __fx?: { debug: Record<string, unknown> } };
+        if (!w.__fx) return;
+        w.__fx.debug.camera = {
+          cutTo: (pose: CameraPreset | CameraPose, opts?: CutOptions) => {
+            this.cutTo(pose, opts);
+          },
+          focusOn: (p: { x: number; y: number; z: number }, d?: number) => this.focusOn(p, d),
+          pushIn: (a: number, s: number) => this.pushIn(a, s),
+          shake: (m: number) => this.shake(m),
+          pushPose: () => this.pushPose(),
+          popPose: () => this.popPose(),
+        };
+      });
+    }
   }
 
   setPreset(preset: CameraPreset | CameraPose): void {
@@ -110,10 +143,86 @@ export class CameraRig {
     return this.locked;
   }
 
+  // --- event-cut language (all damped through the spring; zero hard cuts) --
+
+  /** remember the current goal pose on the stack */
+  pushPose(): void {
+    this.poseStack.push(cloneState(this.goal));
+  }
+
+  /** spring back to the most recently pushed pose */
+  popPose(): void {
+    const p = this.poseStack.pop();
+    if (p) this.goal = cloneState(p);
+  }
+
+  /**
+   * Cut (spring) to a pose, remembering the current one. Returns a release
+   * function that springs back; opts.holdS auto-releases after that long,
+   * opts.lock ignores user input until release. Release is idempotent.
+   */
+  cutTo(pose: CameraPreset | CameraPose, opts: CutOptions = {}): () => void {
+    this.pushPose();
+    this.setPreset(pose);
+    if (opts.lock) this.locked = true;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      if (opts.lock) this.locked = false;
+      this.popPose();
+    };
+    if (opts.holdS !== undefined) this.timers.push({ t: Math.max(0, opts.holdS), fn: release });
+    return release;
+  }
+
+  /** aim the spring target at a world position (optionally set distance) */
+  focusOn(worldPos: { x: number; y: number; z: number } | THREE.Vector3, distance?: number): void {
+    this.goal.target.set(worldPos.x, worldPos.y, worldPos.z);
+    if (distance !== undefined) {
+      this.goal.distance = THREE.MathUtils.clamp(distance, 1.5, CAMERA.maxDistance);
+    }
+  }
+
+  /**
+   * Temporary push-in: springs the distance in by up to ~42% (amount01=1),
+   * then springs back out after durS seconds.
+   */
+  pushIn(amount01: number, durS: number): void {
+    const a = THREE.MathUtils.clamp(amount01, 0, 1);
+    const base = this.goal.distance;
+    this.goal.distance = Math.max(1.5, base * (1 - 0.42 * a));
+    this.timers.push({
+      t: Math.max(0.05, durS),
+      fn: () => {
+        this.goal.distance = base;
+      },
+    });
+  }
+
+  /** impact shake — a damped spring impulse, magnitude clamped to 0.05 */
+  shake(mag: number): void {
+    const m = Math.min(0.05, Math.abs(mag));
+    this.vel.target.x += (visualRng.next() - 0.5) * m * 16;
+    this.vel.target.y += (visualRng.next() - 0.5) * m * 10;
+    this.vel.target.z += (visualRng.next() - 0.5) * m * 16;
+    this.vel.pitch += (visualRng.next() - 0.5) * m * 1.5;
+    this.vel.azimuth += (visualRng.next() - 0.5) * m * 1.5;
+  }
+
   update(dt: number): void {
     if (dt <= 0) {
       this.apply();
       return;
+    }
+    // timed holds/returns
+    for (let i = this.timers.length - 1; i >= 0; i--) {
+      this.timers[i].t -= dt;
+      if (this.timers[i].t <= 0) {
+        const fn = this.timers[i].fn;
+        this.timers.splice(i, 1);
+        fn();
+      }
     }
     const k = CAMERA.stiffness;
     const c = CAMERA.damping;
