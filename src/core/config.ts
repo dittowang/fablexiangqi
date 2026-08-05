@@ -1,0 +1,141 @@
+/**
+ * Global numeric configuration — board metrics, unit scale table, timing,
+ * camera presets. Tunable by critics; keep every magic number here.
+ *
+ * World frame: board plane is XZ, +Y up. File x maps to world X
+ * (Red's left = -X), rank y maps to world -Z (Red at +Z, near the default
+ * camera; Black far). World origin = board center (between rank 4 and 5,
+ * file 4).
+ */
+import { FILES, RANKS } from './types';
+
+export const BOARD = {
+  /** distance between adjacent intersections, world units */
+  spacing: 1.0,
+  /** margin from outer grid line to table edge */
+  margin: 0.85,
+  /** table top surface world Y */
+  surfaceY: 0,
+  /** table apron depth below surface */
+  tableThickness: 0.55,
+  /** sunken river channel depth */
+  riverDepth: 0.07,
+  /** piece base: octagonal plinth */
+  baseRadius: 0.30,
+  baseHeight: 0.09,
+};
+
+/** file x, rank y → world position on board surface */
+export function boardToWorld(x: number, y: number): { x: number; z: number } {
+  return {
+    x: (x - (FILES - 1) / 2) * BOARD.spacing,
+    z: ((RANKS - 1) / 2 - y) * BOARD.spacing,
+  };
+}
+
+/**
+ * Per-unit scale: human-figure height in world units (soldier ≈ 0.60 tall
+ * next to a 1.0 intersection spacing). For mounted/vehicle units the value
+ * is total assembly height; width dominance comes from the unit design.
+ * STARTING VALUES — tune against captured frames until silhouette value
+ * reads at the default camera.
+ */
+export type UnitSizeKey =
+  | 'soldier'
+  | 'advisor'
+  | 'general'
+  | 'cannon'
+  | 'horse'
+  | 'elephant'
+  | 'chariot';
+
+export const UNIT_SCALE: Record<UnitSizeKey, number> = {
+  soldier: 0.62,
+  advisor: 0.76,
+  general: 1.12, // + platform
+  cannon: 1.02,
+  horse: 1.22,
+  elephant: 1.5,
+  chariot: 1.6,
+};
+
+/** Movement speeds, world units / s */
+export const MOVE_SPEED: Record<UnitSizeKey, number> = {
+  soldier: 1.6,
+  advisor: 1.7,
+  general: 1.4,
+  cannon: 1.2, // heavy timber drag
+  horse: 3.2,
+  elephant: 1.9,
+  chariot: 3.4,
+};
+
+/**
+ * Three-beat capture timing (seconds). Deliberately off round numbers.
+ * beat1: approach+windup, beat2: contact (hold+flash), beat3: collapse+disperse.
+ */
+export const CAPTURE_TIMING = {
+  windup: 0.53,
+  contactHold: 0.045, // ~3 frames at 60
+  flash: 0.09,
+  collapse: 0.62,
+  disperse: 1.15,
+  cameraPush: 0.34,
+  cameraReturn: 0.85,
+};
+
+export const CAMERA = {
+  fov: 42,
+  near: 0.1,
+  far: 120,
+  /** default orbit */
+  defaultPitchDeg: 50,
+  defaultDistance: 13.2,
+  minDistance: 4,
+  maxDistance: 22,
+  minPitchDeg: 18,
+  maxPitchDeg: 80,
+  /** endgame drops low */
+  endgamePitchDeg: 30,
+  /** spring-damper stiffness/damping for orbit smoothing */
+  stiffness: 42,
+  damping: 11.8,
+};
+
+export const INTRO = {
+  /** both armies march in from off-screen, skippable */
+  durationS: 10.5,
+};
+
+/** Match phase heuristics (GameController) */
+export const PHASE = {
+  developmentPlies: 10, // first N plies = development framing
+  endgamePieceCount: 10, // ≤ N total pieces → endgame
+};
+
+/** Engine time budgets per difficulty, ms */
+export const AI_TIME: Record<string, number> = {
+  easy: 450,
+  medium: 900,
+  hard: 2600,
+};
+
+/** Renderer */
+export const RENDER = {
+  maxPixelRatio: 2,
+  minPixelRatio: 1.1,
+  /** rolling frame-time threshold (ms) beyond which DPR steps down */
+  adaptiveBudgetMs: 15.5,
+  shadowMapSize: 2048,
+  cascades: 2,
+};
+
+/** Evaluation → annotation thresholds (centipoints lost vs engine best) */
+export const ANNOTATE = {
+  strongMaxLoss: 8,
+  goodMaxLoss: 45,
+  inaccuracyMaxLoss: 140,
+  // beyond → blunder
+};
+
+export const STORAGE_KEY = 'fablexiangqi-v1';
