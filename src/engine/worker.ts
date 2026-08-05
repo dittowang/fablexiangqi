@@ -55,6 +55,7 @@ function handle(req: WorkerRequest): void {
     seed: isAnalyze ? 1 : req.seed,
     difficulty: isAnalyze ? 'hard' : req.difficulty,
     useBook: !isAnalyze, // analysis must reflect real search, never book
+    pace: !isAnalyze, // game moves think for their full AI_TIME budget
     onIteration: (info) => {
       post({
         kind: 'info',

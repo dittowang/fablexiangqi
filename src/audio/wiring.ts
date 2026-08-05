@@ -8,17 +8,46 @@
  *   capture:beat 2 → capture impact (crack + gong bloom)
  *   capture:beat 3 → pigment disperse (granular scatter)
  *   game:end       → victory/defeat fanfare relative to the human (= Red)
- *   game:phase     → underscore.setPhase
+ *   game:phase     → underscore.setPhase (+ endgame heartbeat bed on/off)
  *   move:made      → recompute remaining material → underscore.setIntensity
  *   ui:sound       → engine mute toggle
  *
- * Movement loops (hoofbeat / chariot rumble) are NOT auto-wired — wave-2
- * choreography drives them via engine.startMovementLoop/stopMovementLoop.
+ * Wave-2 choreography sync:
+ *   unit:footfall  → per-kind step cue (foot → 'footstep' alternating L/R,
+ *                    hoof → 'hoof-tick', heavy → 'elephant-step',
+ *                    wheel → 'wheel-click'), seeded ±6% pitch variance,
+ *                    per-kind throttle of max ~10/s so marches never
+ *                    machine-gun (clock.t based — deterministic-safe)
+ *   unit:moveLoop  → engine.startMovementLoop/stopMovementLoop keyed by pieceId
+ *   cannon:fire    → 'trebuchet-fire'; cannon:impact → 'stone-impact'
+ *                    (fired ON the event — choreography owns the timing)
+ *   intro:start/end→ engine.startAmbient('march') 96bpm quiet cadence bed
+ *   game:phase 'endgame' → engine.startAmbient('heartbeat') (2.2s lub-dub),
+ *                    stopped at game:end / phase leaving endgame
+ *
+ * Debug: every cue intent (even before AudioContext unlock / while muted)
+ * is appended to a 200-entry ring buffer published as
+ * __fx.debug.audioLog = Array<{ t, cue }>, and __fx.debug.audioEmit(key,
+ * payload) re-emits a bus event so capture scenarios can drive this wiring
+ * headlessly. Both are verification hooks only.
  */
-import { bus } from '../core/events';
+import { clock } from '../core/clock';
+import { bus, type EventKey, type EventMap } from '../core/events';
+import { Rng } from '../core/rng';
 import { PieceType, RED } from '../core/types';
 import type { AudioEngine } from './AudioEngine';
 import type { Underscore } from './underscore';
+
+/** unit:footfall kind → cue name */
+const FOOTFALL_CUE: Record<EventMap['unit:footfall']['kind'], string> = {
+  foot: 'footstep',
+  hoof: 'hoof-tick',
+  heavy: 'elephant-step',
+  wheel: 'wheel-click',
+};
+
+/** per-kind minimum spacing, seconds → max ~10 cues/s each */
+const FOOTFALL_MIN_GAP_S = 0.1;
 
 /** knock weight class per piece type, 0 = light tap → 1 = deep knock */
 const MASS: Record<PieceType, number> = {
@@ -47,14 +76,52 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
   /** piece type of in-flight moves, keyed from-to (animEnd only carries move) */
   const pendingLand = new Map<string, PieceType>();
 
+  // --- debug ring buffer + headless event driver (published lazily:
+  // wireAudio runs before main.ts installs window.__fx) ---
+  const audioLog: Array<{ t: number; cue: string }> = [];
+  const audioEmit = (key: string, payload: unknown): void => {
+    bus.emit(key as EventKey, payload as EventMap[EventKey]);
+  };
+  function publishDebug(): void {
+    const w = window as unknown as { __fx?: { debug: Record<string, unknown> } };
+    if (w.__fx && w.__fx.debug['audioLog'] !== audioLog) {
+      w.__fx.debug['audioLog'] = audioLog;
+      w.__fx.debug['audioEmit'] = audioEmit;
+    }
+  }
+  /** log the intent (works headless, pre-unlock, muted) then play it */
+  function fire(cue: string, params?: Record<string, number>): void {
+    audioLog.push({ t: clock.t, cue });
+    if (audioLog.length > 200) audioLog.shift();
+    publishDebug();
+    engine.play(cue, params);
+  }
+  function logMark(mark: string): void {
+    audioLog.push({ t: clock.t, cue: mark });
+    if (audioLog.length > 200) audioLog.shift();
+    publishDebug();
+  }
+
+  // --- wave-2 footfall state ---
+  const pitchRng = new Rng(0xf00f);
+  const lastFootfallT: Partial<Record<string, number>> = {};
+  const strideAlt = new Map<number, number>(); // pieceId → step counter (L/R)
+  let inEndgame = false;
+
   un.push(
     bus.on('game:new', () => {
       aliveCount = 32;
       pendingLand.clear();
+      strideAlt.clear();
+      for (const k of Object.keys(lastFootfallT)) delete lastFootfallT[k];
+      inEndgame = false;
+      engine.stopAmbient('heartbeat');
+      engine.stopAmbient('march');
       underscore.setIntensity(1);
       const ctx = engine.context;
       const dest = engine.musicDest;
       if (ctx && dest && !underscore.running && !engine.isMuted) underscore.start(ctx, dest);
+      publishDebug();
     }),
   );
 
@@ -71,49 +138,112 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
       const key = `${move.from}-${move.to}`;
       const type = pendingLand.get(key) ?? PieceType.Soldier;
       pendingLand.delete(key);
-      engine.play('piece-land', { mass: MASS[type] });
+      fire('piece-land', { mass: MASS[type] });
     }),
   );
 
   un.push(
     bus.on('select', ({ piece }) => {
-      if (piece) engine.play('select-pluck', { pitch: piece.type });
+      if (piece) fire('select-pluck', { pitch: piece.type });
     }),
   );
 
-  un.push(bus.on('check', () => engine.play('war-drum')));
-  un.push(bus.on('check:cleared', () => engine.play('check-clear')));
+  un.push(bus.on('check', () => fire('war-drum')));
+  un.push(bus.on('check:cleared', () => fire('check-clear')));
 
   un.push(
     bus.on('capture:beat', ({ beat }) => {
-      if (beat === 2) engine.play('capture-impact');
-      else if (beat === 3) engine.play('pigment-disperse');
+      if (beat === 2) fire('capture-impact');
+      else if (beat === 3) fire('pigment-disperse');
+    }),
+  );
+
+  // --- wave-2: per-footfall step cues, throttled per kind ---
+  un.push(
+    bus.on('unit:footfall', ({ pieceId, kind }) => {
+      const last = lastFootfallT[kind];
+      if (last !== undefined && clock.t - last < FOOTFALL_MIN_GAP_S) return;
+      lastFootfallT[kind] = clock.t;
+      const pitch = pitchRng.range(0.94, 1.06);
+      if (kind === 'foot') {
+        const n = strideAlt.get(pieceId) ?? 0;
+        strideAlt.set(pieceId, n + 1);
+        fire('footstep', { pitch, alt: n % 2 });
+      } else {
+        fire(FOOTFALL_CUE[kind], { pitch });
+      }
+    }),
+  );
+
+  // --- wave-2: sustained movement loops keyed by pieceId ---
+  un.push(
+    bus.on('unit:moveLoop', ({ pieceId, kind, on }) => {
+      logMark(`loop:${kind}:${pieceId}:${on ? 'on' : 'off'}`);
+      if (on) engine.startMovementLoop(kind, String(pieceId));
+      else engine.stopMovementLoop(kind, String(pieceId));
+    }),
+  );
+
+  // --- wave-2: cannon set piece — cue fires ON the event, choreography
+  // owns the beat timing ---
+  un.push(bus.on('cannon:fire', () => fire('trebuchet-fire')));
+  un.push(bus.on('cannon:impact', () => fire('stone-impact')));
+
+  // --- wave-2: intro march cadence (96bpm, quiet, under the footfalls) ---
+  un.push(
+    bus.on('intro:start', () => {
+      logMark('march:on');
+      engine.startAmbient('march');
+    }),
+  );
+  un.push(
+    bus.on('intro:end', () => {
+      logMark('march:off');
+      engine.stopAmbient('march');
     }),
   );
 
   un.push(
     bus.on('game:end', ({ result }) => {
       underscore.stop(0.9);
-      engine.stopAllLoops();
-      if (result.winner === RED) engine.play('victory');
-      else if (result.winner === -1) engine.play('check-clear'); // draw: neutral bell
-      else engine.play('defeat');
+      inEndgame = false;
+      logMark('heartbeat:off');
+      engine.stopAllLoops(); // includes ambient march/heartbeat beds
+      if (result.winner === RED) fire('victory');
+      else if (result.winner === -1) fire('check-clear'); // draw: neutral bell
+      else fire('defeat');
     }),
   );
 
-  un.push(bus.on('game:phase', ({ phase }) => underscore.setPhase(phase)));
+  un.push(
+    bus.on('game:phase', ({ phase }) => {
+      underscore.setPhase(phase);
+      // wave-2 endgame cadence: sparse heartbeat bed until game:end
+      const wantHeartbeat = phase === 'endgame';
+      if (wantHeartbeat !== inEndgame) {
+        inEndgame = wantHeartbeat;
+        logMark(`heartbeat:${wantHeartbeat ? 'on' : 'off'}`);
+        if (wantHeartbeat) engine.startAmbient('heartbeat');
+        else engine.stopAmbient('heartbeat');
+      }
+    }),
+  );
 
   un.push(
     bus.on('ui:sound', ({ on }) => {
-      engine.setMuted(!on);
+      engine.setMuted(!on); // muting also stops movement + ambient loops
       if (!on) underscore.stop(0.3);
       else {
         const ctx = engine.context;
         const dest = engine.musicDest;
         if (ctx && dest && !underscore.running) underscore.start(ctx, dest);
+        if (inEndgame) engine.startAmbient('heartbeat'); // resume the bed
       }
     }),
   );
+
+  // window.__fx is installed after wireAudio runs — publish once it exists
+  queueMicrotask(publishDebug);
 
   return {
     dispose() {

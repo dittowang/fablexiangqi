@@ -208,9 +208,26 @@ function dynamicScore(pos: Position, side: Side): number {
   return score;
 }
 
+// ---------------------------------------------------------------------------
+// eval cache — evaluate() is a pure function of the position, so results are
+// memoized by zobrist hash (2^17 entries, always-replace). The mobility loops
+// dominate leaf cost; qsearch revisits transposed leaves constantly.
+// ---------------------------------------------------------------------------
+
+const EC_SIZE = 1 << 17;
+const EC_MASK = EC_SIZE - 1;
+const ecKey = new Float64Array(EC_SIZE).fill(Number.NaN); // NaN ≠ any hash
+const ecVal = new Int32Array(EC_SIZE);
+
 /** Full static eval, red-positive centipoints. */
 export function evaluate(pos: Position): number {
-  return pos.base + dynamicScore(pos, RED) - dynamicScore(pos, 1);
+  const h = pos.hash;
+  const i = (h & EC_MASK) >>> 0;
+  if (ecKey[i] === h) return ecVal[i];
+  const v = pos.base + dynamicScore(pos, RED) - dynamicScore(pos, 1);
+  ecKey[i] = h;
+  ecVal[i] = v;
+  return v;
 }
 
 /** Eval from the side-to-move perspective (negamax convention). */

@@ -188,6 +188,83 @@ function hoofCycleBuffer(ctx: BaseAudioContext): AudioBuffer {
   });
 }
 
+/**
+ * One war-drum march cycle at 96bpm (beat 0.625s → 4-beat bar = 2.5s),
+ * loopable, QUIET (peak ≈0.2 pre-limiter — an intro bed under footfalls).
+ * Pattern per bar: DUM dum dum DUM + a soft eighth-note pickup before the
+ * bar wraps. Each hit = membrane sine (94→64Hz exp bend, exp decay) + a
+ * short lowpassed skin-slap. Computed in JS so live loop and probe share
+ * one deterministic waveform.
+ */
+function marchCycleBuffer(ctx: BaseAudioContext): AudioBuffer {
+  return cachedBuffer(ctx, 'march-cycle-96', () => {
+    const sr = ctx.sampleRate;
+    const beat = 60 / 96; // 0.625s
+    const n = Math.round(4 * beat * sr);
+    const buf = ctx.createBuffer(1, n, sr);
+    const d = buf.getChannelData(0);
+    const rng = new Rng(0x3a6c4);
+    const hits: Array<[number, number]> = [
+      [0, 1.0],
+      [beat, 0.55],
+      [2 * beat, 0.7],
+      [3 * beat, 0.55],
+      [3.5 * beat, 0.32], // pickup eighth
+    ];
+    const lpA = 1 - Math.exp((-TWO_PI * 700) / sr);
+    for (const [tb, amp] of hits) {
+      const start = Math.round(tb * sr);
+      let phase = 0;
+      const len = Math.min(n - start, Math.round(0.3 * sr));
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const f = 64 + 30 * Math.exp(-t * 22);
+        phase += (TWO_PI * f) / sr;
+        d[start + i] += Math.sin(phase) * Math.exp(-t * 11) * amp * 0.19;
+      }
+      let lp = 0;
+      const slapLen = Math.min(n - start, Math.round(0.03 * sr));
+      for (let i = 0; i < slapLen; i++) {
+        const t = i / sr;
+        const x = rng.next() * 2 - 1;
+        lp += lpA * (x - lp);
+        d[start + i] += lp * Math.exp(-t * 120) * amp * 0.1;
+      }
+    }
+    return buf;
+  });
+}
+
+/**
+ * One heartbeat cycle: 2.2s period, lub (t=0) + softer dub (t=0.32).
+ * Very low (58→44Hz membrane) and very quiet (peak ≈0.13 pre-limiter) —
+ * the endgame tension bed. Loopable; deterministic JS synthesis.
+ */
+function heartbeatCycleBuffer(ctx: BaseAudioContext): AudioBuffer {
+  return cachedBuffer(ctx, 'heartbeat-cycle-2.2', () => {
+    const sr = ctx.sampleRate;
+    const n = Math.round(2.2 * sr);
+    const buf = ctx.createBuffer(1, n, sr);
+    const d = buf.getChannelData(0);
+    const hits: Array<[number, number]> = [
+      [0, 1.0],
+      [0.32, 0.6],
+    ];
+    for (const [tb, amp] of hits) {
+      const start = Math.round(tb * sr);
+      let phase = 0;
+      const len = Math.min(n - start, Math.round(0.42 * sr));
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const f = 44 + 14 * Math.exp(-t * 16);
+        phase += (TWO_PI * f) / sr;
+        d[start + i] += Math.sin(phase) * Math.exp(-t * 9) * amp * 0.13;
+      }
+    }
+    return buf;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // small graph helpers
 // ---------------------------------------------------------------------------
@@ -337,6 +414,7 @@ export const CUES: Record<string, CueBuilder> = {
   /**
    * armor-shift — lamellar plates sliding: one short filtered noise chiff.
    * graph: noise → bandpass 3400Hz Q0.9 → gain; env 3ms attack / 70ms decay.
+   * Wave-2 mix pass: +4dB (0.30→0.48, 0.16→0.25) per wave-1 belowBar.
    */
   'armor-shift': (ctx, dest, t0) => {
     playNoise(ctx, dest, t0, {
@@ -344,7 +422,7 @@ export const CUES: Record<string, CueBuilder> = {
       type: 'bandpass',
       freq: 3400,
       q: 0.9,
-      gain: 0.3,
+      gain: 0.48,
       attack: 0.003,
       decay: 0.07,
       seed: 0x5411,
@@ -355,12 +433,98 @@ export const CUES: Record<string, CueBuilder> = {
       type: 'bandpass',
       freq: 2700,
       q: 0.9,
-      gain: 0.16,
+      gain: 0.25,
       attack: 0.003,
       decay: 0.05,
       seed: 0x5412,
     });
     return 0.16;
+  },
+
+  /**
+   * footstep — one infantry march step (unit:footfall kind 'foot').
+   * Soft pad thump (sine 150→95Hz·pitch, 110ms decay) + a quiet armor
+   * chiff 8ms later. params: alt (0|1 — L/R foot: alt raises the thump to
+   * 165Hz and drops the chiff to 2500Hz), pitch (seeded variance ~0.94–1.06
+   * from wiring). Deliberately quiet: many fire during a march.
+   */
+  footstep: (ctx, dest, t0, p) => {
+    const pitch = p?.pitch ?? 1;
+    const alt = Math.round(p?.alt ?? 0) % 2;
+    playTone(ctx, dest, t0, {
+      freq: (alt ? 165 : 150) * pitch,
+      freqEnd: 95 * pitch,
+      slideS: 0.02,
+      gain: 0.22,
+      attack: 0.003,
+      decay: 0.11,
+    });
+    playNoise(ctx, dest, t0 + 0.008, {
+      dur: 0.06,
+      type: 'bandpass',
+      freq: (alt ? 2500 : 3100) * pitch,
+      q: 1.1,
+      gain: 0.13,
+      attack: 0.003,
+      decay: 0.045,
+      seed: 0xf007 + alt,
+    });
+    return 0.18;
+  },
+
+  /**
+   * hoof-tick — a single hoof strike (unit:footfall kind 'hoof'): one
+   * membrane thump (130→75Hz·pitch) + 40ms lowpassed dirt scuff. The
+   * gallop *loop* stays startHoofLoop; this is the per-footfall accent.
+   */
+  'hoof-tick': (ctx, dest, t0, p) => {
+    const pitch = p?.pitch ?? 1;
+    playTone(ctx, dest, t0, {
+      freq: 130 * pitch,
+      freqEnd: 75 * pitch,
+      slideS: 0.03,
+      gain: 0.4,
+      attack: 0.002,
+      decay: 0.09,
+    });
+    playNoise(ctx, dest, t0, {
+      dur: 0.04,
+      type: 'lowpass',
+      freq: 900 * pitch,
+      gain: 0.22,
+      attack: 0.002,
+      decay: 0.03,
+      seed: 0x8001,
+    });
+    return 0.14;
+  },
+
+  /**
+   * wheel-click — one spoke/axle click (unit:footfall kind 'wheel'):
+   * 30ms bandpass-noise tick at 1050Hz·pitch (same band as the rumble
+   * loop's click cycle) + a faint 210→160Hz wooden knock underneath.
+   */
+  'wheel-click': (ctx, dest, t0, p) => {
+    const pitch = p?.pitch ?? 1;
+    playNoise(ctx, dest, t0, {
+      dur: 0.03,
+      type: 'bandpass',
+      freq: 1050 * pitch,
+      q: 2.5,
+      gain: 0.3,
+      attack: 0.001,
+      decay: 0.02,
+      seed: 0xc11d,
+    });
+    playTone(ctx, dest, t0, {
+      freq: 210 * pitch,
+      freqEnd: 160 * pitch,
+      slideS: 0.02,
+      gain: 0.12,
+      attack: 0.002,
+      decay: 0.05,
+    });
+    return 0.1;
   },
 
   /**
@@ -401,14 +565,16 @@ export const CUES: Record<string, CueBuilder> = {
   },
 
   /**
-   * elephant-step — deep 55Hz thud + ground noise.
+   * elephant-step — deep 55Hz thud + ground noise (unit:footfall 'heavy').
    * graph: sine 82→55Hz (30ms slide), 0.5s exp decay
    *        + noise → lowpass 260Hz, 0.16s decay (earth compressing).
+   * params: pitch — small seeded per-step variance (wiring, ~0.94–1.06).
    */
-  'elephant-step': (ctx, dest, t0) => {
+  'elephant-step': (ctx, dest, t0, p) => {
+    const pitch = p?.pitch ?? 1;
     playTone(ctx, dest, t0, {
-      freq: 82,
-      freqEnd: 55,
+      freq: 82 * pitch,
+      freqEnd: 55 * pitch,
       slideS: 0.03,
       gain: 0.7,
       attack: 0.006,
@@ -417,7 +583,7 @@ export const CUES: Record<string, CueBuilder> = {
     playNoise(ctx, dest, t0, {
       dur: 0.2,
       type: 'lowpass',
-      freq: 260,
+      freq: 260 * pitch,
       gain: 0.4,
       attack: 0.004,
       decay: 0.16,
@@ -708,20 +874,64 @@ export const CUES: Record<string, CueBuilder> = {
 
   /**
    * ui-tap — woodblock tick: sine 1750Hz 35ms + bandpass noise click 2.2kHz.
+   * Wave-2 mix pass: +4dB (0.22→0.35, 0.18→0.29) per wave-1 belowBar.
    */
   'ui-tap': (ctx, dest, t0) => {
-    playTone(ctx, dest, t0, { freq: 1750, gain: 0.22, attack: 0.001, decay: 0.035 });
+    playTone(ctx, dest, t0, { freq: 1750, gain: 0.35, attack: 0.001, decay: 0.035 });
     playNoise(ctx, dest, t0, {
       dur: 0.02,
       type: 'bandpass',
       freq: 2200,
       q: 5,
-      gain: 0.18,
+      gain: 0.29,
       attack: 0.001,
       decay: 0.015,
       seed: 0x0a9,
     });
     return 0.09;
+  },
+
+  /**
+   * war-drum-march — intro cadence probe form (param: duration, default 4s):
+   * the 96bpm quiet march-drum bar loop (see marchCycleBuffer). Live
+   * start/stop version: startMarchLoop() below (intro:start → intro:end).
+   */
+  'war-drum-march': (ctx, dest, t0, p) => {
+    const dur = Math.max(1, p?.duration ?? 4);
+    const src = ctx.createBufferSource();
+    src.buffer = marchCycleBuffer(ctx);
+    src.loop = true;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(1, t0 + 0.1);
+    g.gain.setValueAtTime(1, t0 + dur - 0.2);
+    g.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(g).connect(dest);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+    return dur + 0.05;
+  },
+
+  /**
+   * heartbeat — endgame cadence probe form (param: duration, default 6.8s
+   * ≈ 3 cycles): sparse lub-dub every 2.2s, low and quiet (see
+   * heartbeatCycleBuffer). Live version: startHeartbeatLoop() below
+   * (game:phase endgame → game:end).
+   */
+  heartbeat: (ctx, dest, t0, p) => {
+    const dur = Math.max(2.2, p?.duration ?? 6.8);
+    const src = ctx.createBufferSource();
+    src.buffer = heartbeatCycleBuffer(ctx);
+    src.loop = true;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(1, t0 + 0.05);
+    g.gain.setValueAtTime(1, t0 + dur - 0.3);
+    g.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(g).connect(dest);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+    return dur + 0.05;
   },
 
   /**
@@ -805,6 +1015,55 @@ export function startChariotRumble(ctx: BaseAudioContext, dest: AudioNode): Loop
   const t0 = ctx.currentTime + 0.01;
   const { stop } = rumbleNodes(ctx, dest, t0);
   return { stop: (fadeS = 0.25) => stop(ctx.currentTime, fadeS) };
+}
+
+/**
+ * intro march-drum loop — 96bpm quiet cadence bed, runs intro:start →
+ * intro:end (wiring drives it via AudioEngine.startAmbient('march')).
+ */
+export function startMarchLoop(ctx: BaseAudioContext, dest: AudioNode): LoopHandle {
+  const t0 = ctx.currentTime + 0.01;
+  const src = ctx.createBufferSource();
+  src.buffer = marchCycleBuffer(ctx);
+  src.loop = true;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(1, t0 + 0.25);
+  src.connect(g).connect(dest);
+  src.start(t0);
+  return {
+    stop: (fadeS = 0.4) => {
+      const t = ctx.currentTime;
+      g.gain.setValueAtTime(g.gain.value, t);
+      g.gain.linearRampToValueAtTime(0.0001, t + fadeS);
+      src.stop(t + fadeS + 0.02);
+    },
+  };
+}
+
+/**
+ * endgame heartbeat loop — sparse lub-dub every 2.2s, scheduling is the
+ * looped audio-clock buffer itself (clock-independent, deterministic).
+ * Runs game:phase 'endgame' → game:end via AudioEngine.startAmbient.
+ */
+export function startHeartbeatLoop(ctx: BaseAudioContext, dest: AudioNode): LoopHandle {
+  const t0 = ctx.currentTime + 0.01;
+  const src = ctx.createBufferSource();
+  src.buffer = heartbeatCycleBuffer(ctx);
+  src.loop = true;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(1, t0 + 0.4);
+  src.connect(g).connect(dest);
+  src.start(t0);
+  return {
+    stop: (fadeS = 0.6) => {
+      const t = ctx.currentTime;
+      g.gain.setValueAtTime(g.gain.value, t);
+      g.gain.linearRampToValueAtTime(0.0001, t + fadeS);
+      src.stop(t + fadeS + 0.02);
+    },
+  };
 }
 
 /** hoofbeat loop — gallop cycle until handle.stop() */

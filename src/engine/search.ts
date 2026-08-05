@@ -20,14 +20,27 @@
  * return -(MATE - ply). Repetition inside the search returns 0.
  *
  * Difficulty lives inside the search API (searchMove):
- * - easy:   maxDepth 3, seeded eval noise (±120 cp) on root candidates and
- *           a weighted-random pick among the top-3 root moves (weights by
- *           score gap) — depth-limited search making human-shaped
- *           mistakes, never random blunders;
- * - medium: maxDepth 6, 12% chance of taking the 2nd-best root move when
- *           it is within 60 cp of the best;
- * - hard:   full iterative deepening to the time budget, plus the opening
- *           book while in book.
+ * - easy:   maxDepth 3 with EXACT full-window root scores (no PVS bounds at
+ *           the root, so candidate scores are true quiescence-backed values),
+ *           then human-shaped noisy selection: the candidate pool is every
+ *           root move whose search score stays within EASY_SAFETY_CP of the
+ *           best (tactical safety filter — a move that hangs material or
+ *           allows a short mate scores far below the best at any depth
+ *           because leaves run quiescence, so it can never enter the pool),
+ *           and seeded eval noise (±EASY_NOISE_CP) picks among THOSE. The
+ *           mistakes are positional misjudgments among tactically sane
+ *           moves, never material/mate giveaways.
+ * - medium: maxDepth 6, MEDIUM_SECOND_P chance of taking the 2nd-best root
+ *           move when a full-window verification re-search confirms it is
+ *           within MEDIUM_SECOND_CP of the best (PVS root scores are only
+ *           upper bounds, so the candidate is re-searched exactly before it
+ *           may be chosen).
+ * - hard:   full iterative deepening to the time budget.
+ * Opening book: hard consults it always, medium with probability 0.65,
+ * easy 0.35 (seeded rng) — variety without top-line perfection.
+ * Think pacing: with opts.pace, a search that finishes its depth cap early
+ * sleeps out the remaining time budget so AI_TIME budgets are real think
+ * times (worker 'search' requests enable this; analysis/tests do not).
  */
 import { Difficulty, Move, Side } from '../core/types';
 import { Rng } from '../core/rng';
@@ -48,6 +61,25 @@ export const MATE = 30000;
 const MATE_NEAR = MATE - 512;
 const MAX_PLY = 64;
 const INF = 32001;
+
+// ---------------------------------------------------------------------------
+// difficulty tuning knobs (calibrated by tests/difficulty.test.ts)
+// ---------------------------------------------------------------------------
+
+/** easy: max cp a candidate's exact root score may drop below the best and
+ * still enter the noisy-selection pool (quiescence-verified tactical safety
+ * margin — hangs and mate-allowing moves score far below this). */
+const EASY_SAFETY_CP = 250;
+/** easy: uniform eval noise amplitude applied inside the safe pool. */
+const EASY_NOISE_CP = 130;
+/** easy: pool cap — at most this many of the top safe candidates. */
+const EASY_POOL = 5;
+/** medium: probability of playing the verified second-best move. */
+const MEDIUM_SECOND_P = 0.22;
+/** medium: second-best must verify within this many cp of the best. */
+const MEDIUM_SECOND_CP = 70;
+/** book consult probability per difficulty (hard always). */
+const BOOK_P: Record<Difficulty, number> = { easy: 0.35, medium: 0.65, hard: 1 };
 
 // ---------------------------------------------------------------------------
 // transposition table — 2^20 entries across parallel typed arrays
@@ -82,6 +114,8 @@ interface SearchState {
   pos: Position;
   nodes: number;
   deadline: number;
+  /** node budget (deterministic alternative to the wall-clock deadline) */
+  maxNodes: number;
   aborted: boolean;
   useTT: boolean;
   /** killer moves, 2 per ply */
@@ -98,7 +132,9 @@ interface SearchState {
 }
 
 function checkTime(st: SearchState): void {
-  if ((st.nodes & 2047) === 0 && Date.now() >= st.deadline) st.aborted = true;
+  if ((st.nodes & 2047) === 0 && (Date.now() >= st.deadline || st.nodes >= st.maxNodes)) {
+    st.aborted = true;
+  }
 }
 
 // per-ply reusable move/score buffers (avoids per-node array allocation)
@@ -411,10 +447,17 @@ export interface SearchOpts {
   maxDepth?: number;
   seed: number;
   difficulty: Difficulty;
-  /** hard difficulty consults the opening book unless disabled (analysis/bench) */
+  /** consult the opening book unless disabled (analysis/bench). Hard always
+   * probes; medium probes with probability 0.65, easy 0.35 (seeded). */
   useBook?: boolean;
   /** disable the transposition table (test instrumentation) */
   useTT?: boolean;
+  /** deterministic node budget: abort once this many nodes are searched
+   * (checked alongside the wall-clock deadline; test/gauntlet use) */
+  maxNodes?: number;
+  /** sleep out any unused time budget so the wall-clock think time matches
+   * timeMs (worker game moves; skipped for book moves and proven mates) */
+  pace?: boolean;
   /** called after every completed iterative-deepening depth */
   onIteration?: (info: { depth: number; scoreCp: number; nodes: number; pv: Move[] }) => void;
 }
@@ -445,9 +488,11 @@ export function searchMove(
 ): SearchResult {
   const rng = new Rng(opts.seed);
   const difficulty = opts.difficulty;
+  const startedAt = Date.now();
 
-  // hard difficulty: opening book first
-  if (difficulty === 'hard' && opts.useBook !== false) {
+  // opening book: hard always consults; medium/easy roll a seeded chance so
+  // their opening play has variety without top-line perfection
+  if (opts.useBook !== false && rng.next() < BOOK_P[difficulty]) {
     const bookMove = probeBook(pos, rng);
     if (bookMove !== null) {
       return { move: moveToObj(bookMove), scoreCp: 0, depth: 0, nodes: 0, pv: [moveToObj(bookMove)] };
@@ -461,7 +506,8 @@ export function searchMove(
   const st: SearchState = {
     pos,
     nodes: 0,
-    deadline: Date.now() + Math.max(1, opts.timeMs),
+    deadline: startedAt + Math.max(1, opts.timeMs),
+    maxNodes: opts.maxNodes ?? Number.POSITIVE_INFINITY,
     aborted: false,
     useTT: opts.useTT !== false,
     killers: new Int32Array(MAX_PLY * 2),
@@ -492,6 +538,10 @@ export function searchMove(
   let completedDepth = 0;
   let bestPv: MoveInt[] = [rootMoves[0].move];
   let bestScore = 0;
+  // easy needs EXACT scores for every root move (the safety filter + noise
+  // pick among near-best candidates, and PVS root scores are only bounds),
+  // so its root children are searched with a full window. Cheap at depth 3.
+  const exactRoot = difficulty === 'easy';
 
   for (let depth = 1; depth <= maxDepth && !st.aborted; depth++) {
     let alpha = -INF;
@@ -501,7 +551,7 @@ export function searchMove(
       const m = rm.move;
       pos.makeMove(m);
       const givesCheck = pos.isCheckSide(enemy);
-      const score = -negamax(st, depth - 1 + (givesCheck ? 1 : 0), -INF, -alpha, 1);
+      const score = -negamax(st, depth - 1 + (givesCheck ? 1 : 0), -INF, exactRoot ? INF : -alpha, 1);
       pos.unmakeMove(m);
       if (st.aborted) break;
       iterScores.set(m, score);
@@ -536,31 +586,53 @@ export function searchMove(
 
   // ---- difficulty-shaped root selection -----------------------------------
   let chosen = rootMoves[0];
-  if (difficulty === 'easy' && rootMoves.length > 1) {
-    // seeded eval noise on root candidates (±120 cp), then weighted-random
-    // among top 3 with weights shrinking by score gap
-    const noisy = rootMoves.map((rm) => ({
-      rm,
-      score: rm.score + (rng.next() * 2 - 1) * 120,
-    }));
-    noisy.sort((a, b) => b.score - a.score);
-    const top = noisy.slice(0, 3);
-    const best = top[0].score;
-    const weights = top.map((c) => 1 / (1 + Math.max(0, best - c.score) / 60));
-    let total = 0;
-    for (const w of weights) total += w;
-    let r = rng.next() * total;
-    chosen = top[top.length - 1].rm;
-    for (let i = 0; i < top.length; i++) {
-      r -= weights[i];
-      if (r <= 0) {
-        chosen = top[i].rm;
-        break;
+  if (difficulty === 'easy' && rootMoves.length > 1 && completedDepth > 0) {
+    // Human-shaped mistakes: the candidate pool is restricted FIRST to the
+    // tactically safe moves — exact (quiescence-backed) root score within
+    // EASY_SAFETY_CP of the best, so hanging pieces or allowing short mates
+    // is impossible while any sane alternative exists — and the seeded eval
+    // noise then picks among THOSE (positional misjudgment, not suicide).
+    const best = rootMoves[0].score;
+    const pool = rootMoves
+      .filter((rm) => best - rm.score <= EASY_SAFETY_CP)
+      .slice(0, EASY_POOL);
+    let bestNoisy = -Infinity;
+    for (const rm of pool) {
+      const noisy = rm.score + (rng.next() * 2 - 1) * EASY_NOISE_CP;
+      if (noisy > bestNoisy) {
+        bestNoisy = noisy;
+        chosen = rm;
       }
     }
-  } else if (difficulty === 'medium' && rootMoves.length > 1) {
-    const second = rootMoves[1];
-    if (rootMoves[0].score - second.score <= 60 && rng.next() < 0.12) chosen = second;
+  } else if (difficulty === 'medium' && rootMoves.length > 1 && completedDepth > 0) {
+    // occasional second-best: roll first (cheap), then VERIFY the candidate
+    // with a full-window re-search — PVS root scores of non-best moves are
+    // upper bounds, so an unverified "second-best" could hide a blunder.
+    if (rng.next() < MEDIUM_SECOND_P && bestScore < MATE_NEAR) {
+      const second = rootMoves[1];
+      if (rootMoves[0].score - second.score <= MEDIUM_SECOND_CP) {
+        pos.makeMove(second.move);
+        const givesCheck = pos.isCheckSide(enemy);
+        const exact = -negamax(
+          st,
+          completedDepth - 1 + (givesCheck ? 1 : 0),
+          -INF,
+          INF,
+          1,
+        );
+        pos.unmakeMove(second.move);
+        if (!st.aborted && rootMoves[0].score - exact <= MEDIUM_SECOND_CP) {
+          second.score = exact;
+          chosen = second;
+        }
+      }
+    }
+  }
+
+  // think pacing: sleep out the unused budget so the wall-clock think time
+  // matches timeMs (skipped when a mate was proven — humans move fast then)
+  if (opts.pace && chosen.score < MATE_NEAR && chosen.score > -MATE_NEAR) {
+    sleepUntil(st.deadline);
   }
 
   const pv =
@@ -572,6 +644,25 @@ export function searchMove(
     nodes: st.nodes,
     pv,
   };
+}
+
+/**
+ * Synchronous sleep until `deadline` (ms epoch). Uses Atomics.wait when the
+ * runtime allows blocking (worker threads, node) and falls back to a spin
+ * loop otherwise. Engine-side Date.now is allowed for time budgets.
+ */
+function sleepUntil(deadline: number): void {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return;
+  try {
+    const sab = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(sab, 0, 0, remaining);
+  } catch {
+    // main thread / no SAB: bounded spin
+    while (Date.now() < deadline) {
+      /* spin */
+    }
+  }
 }
 
 function collectChildPv(st: SearchState): MoveInt[] {

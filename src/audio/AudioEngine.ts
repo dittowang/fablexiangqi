@@ -14,7 +14,10 @@
 import {
   CUES,
   startChariotRumble,
+  startHeartbeatLoop,
   startHoofLoop,
+  startMarchLoop,
+  type CueBuilder,
   type CueParams,
   type LoopHandle,
 } from './cues';
@@ -22,8 +25,35 @@ import { buildUnderscoreProbe } from './underscore';
 
 export const PROBE_SAMPLE_RATE = 48000;
 
-/** full registry: every one-shot cue + the 8s underscore probe twin */
-export const ALL_CUES = { ...CUES, underscore: buildUnderscoreProbe };
+/**
+ * mix-worst-case — compound probe cue: the loudest plausible concurrent
+ * moment rendered in ONE offline context through the shared limiter.
+ * Endgame underscore at full intensity + heartbeat bed + march drum +
+ * war-drum alarm, then at t+1.0s a capture-impact stacked with a heavy
+ * land knock, armor-shift, ui-tap, stone-impact and the trebuchet thunk
+ * (fired at t+0.2 so its 0.86s thunk lands ≈1.06). Probe-checked
+ * post-limiter peak must stay ≤ 0.98.
+ */
+const buildMixWorstCase: CueBuilder = (ctx, dest, t0) => {
+  buildUnderscoreProbe(ctx, dest, t0, { duration: 4, intensity: 1, endgame: 1 });
+  CUES['war-drum-march'](ctx, dest, t0, { duration: 4 });
+  CUES['heartbeat'](ctx, dest, t0, { duration: 4 });
+  CUES['war-drum'](ctx, dest, t0 + 0.9);
+  CUES['trebuchet-fire'](ctx, dest, t0 + 0.2);
+  CUES['capture-impact'](ctx, dest, t0 + 1.0);
+  CUES['piece-land-heavy'](ctx, dest, t0 + 1.0);
+  CUES['armor-shift'](ctx, dest, t0 + 1.0);
+  CUES['ui-tap'](ctx, dest, t0 + 1.0);
+  CUES['stone-impact'](ctx, dest, t0 + 1.05);
+  return 4.2;
+};
+
+/** full registry: every one-shot cue + underscore + compound probe twins */
+export const ALL_CUES = {
+  ...CUES,
+  underscore: buildUnderscoreProbe,
+  'mix-worst-case': buildMixWorstCase,
+};
 export const CUE_NAMES: string[] = Object.keys(ALL_CUES);
 
 /** gentle limiter shared by the live chain and the offline probe chain */
@@ -38,6 +68,7 @@ export function makeLimiter(ctx: BaseAudioContext): DynamicsCompressorNode {
 }
 
 export type MovementLoopKind = 'hoof' | 'rumble';
+export type AmbientKind = 'march' | 'heartbeat';
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -112,6 +143,32 @@ export class AudioEngine {
     const h = this.loops.get(key);
     if (h) {
       h.stop();
+      this.loops.delete(key);
+    }
+  }
+
+  /**
+   * Ambient beds (wave 2): the intro march-drum cadence and the endgame
+   * heartbeat. Routed to the MUSIC bus (they sit under the underscore, and
+   * the music-bus 0.9 trim applies). Share the loops map, so mute /
+   * stopAllLoops / game:end kill them too. Idempotent per kind.
+   */
+  startAmbient(kind: AmbientKind): void {
+    if (!this.ctx || !this.musicBus || this.muted) return;
+    const key = `amb:${kind}`;
+    if (this.loops.has(key)) return;
+    const h =
+      kind === 'march'
+        ? startMarchLoop(this.ctx, this.musicBus)
+        : startHeartbeatLoop(this.ctx, this.musicBus);
+    this.loops.set(key, h);
+  }
+
+  stopAmbient(kind: AmbientKind): void {
+    const key = `amb:${kind}`;
+    const h = this.loops.get(key);
+    if (h) {
+      h.stop(kind === 'heartbeat' ? 0.6 : 0.4);
       this.loops.delete(key);
     }
   }
