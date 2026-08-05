@@ -78,6 +78,7 @@ bus.on('game:phase', ({ phase }) => lightRig.setPhase(phase, clock.deterministic
 // ---------------------------------------------------------------------------
 // render pipeline + adaptive DPR
 // ---------------------------------------------------------------------------
+fxHooks.cameraRig = rig;
 const pipeline = new GongbiPipeline(renderer, scene, rig.camera);
 const adaptive = new AdaptiveDpr(
   (dpr) => pipeline.setSize(innerWidth, innerHeight, Math.min(dpr, devicePixelRatio)),
@@ -197,17 +198,44 @@ function handleHudAction(action: HudAction): void {
       bus.emit('ui:skipIntro', {});
       break;
     case 'end-review':
+      bus.emit('ui:enterReview', {});
+      break;
     case 'review-prev':
+      bus.emit('ui:reviewStep', { dir: -1 });
+      break;
     case 'review-next':
+      bus.emit('ui:reviewStep', { dir: 1 });
+      break;
     case 'review-exit':
-      // review mode lands in wave 2
+      bus.emit('ui:exitReview', {});
       break;
   }
 }
 
-function startGame(d: Difficulty): void {
-  controller.newGame(d);
+function startGame(d: Difficulty, opts: { intro?: boolean } = {}): void {
+  const wantIntro = opts.intro ?? !clock.deterministic;
+  if (!wantIntro) {
+    controller.newGame(d);
+    return;
+  }
+  void (async () => {
+    const { runIntro } = await import('./game/SetPieces');
+    controller.newGame(d);
+    const pieces = parseFen(START_FEN).pieces;
+    bus.emit('intro:start', {});
+    const intro = runIntro(units, pieces);
+    const un = bus.on('ui:skipIntro', () => intro.skip());
+    await intro.done;
+    un();
+    bus.emit('intro:end', { skipped: false });
+  })();
 }
+bus.on('game:end', ({ result }) => {
+  void (async () => {
+    const { runFinale } = await import('./game/SetPieces');
+    await runFinale(units, result);
+  })();
+});
 
 let downX = 0;
 let downY = 0;
@@ -389,8 +417,8 @@ const fx: FxApi = {
   skipIntro() {
     bus.emit('ui:skipIntro', {});
   },
-  newGame(difficulty = 'medium') {
-    controller.newGame(difficulty);
+  newGame(difficulty = 'medium', opts) {
+    startGame(difficulty, { intro: opts?.intro ?? false });
   },
   state() {
     const s = controller.state();

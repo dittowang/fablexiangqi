@@ -16,11 +16,25 @@ export interface MountContext {
   renderer: THREE.WebGLRenderer;
 }
 
+/** structural handle onto scene/CameraRig — avoids a core→scene import */
+export interface CameraHandle {
+  setPreset(pose: unknown): void;
+  cutTo(pose: unknown, opts?: { holdS?: number; lock?: boolean }): () => void;
+  focusOn(p: { x: number; y: number; z: number }, distance?: number): void;
+  pushIn(amount01: number, durS: number): void;
+  shake(mag: number): void;
+  setLocked(l: boolean): void;
+  pushPose(): void;
+  popPose(): void;
+}
+
 export interface FxHooks {
   /** per-frame updaters, called with scaled dt before camera update */
   updaters: Set<(dt: number) => void>;
   audioProbe?: (cue: string) => Promise<{ durationS: number; rms: number[]; peak: number }>;
   scrubCapture?: (from: number, to: number, beat: 1 | 2 | 3, t01: number) => Promise<void>;
+  /** the live camera rig, registered by main for choreography/set-pieces */
+  cameraRig?: CameraHandle;
 }
 
 export const fxHooks: FxHooks = {

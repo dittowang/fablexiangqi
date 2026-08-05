@@ -63,7 +63,15 @@ export interface EventMap {
   'ui:hint': Record<string, never>;
   'ui:skipIntro': Record<string, never>;
   'ui:enterReview': Record<string, never>;
+  'ui:reviewStep': { dir: -1 | 1 };
+  'ui:exitReview': Record<string, never>;
   'ui:sound': { on: boolean };
+
+  /** Choreography → audio sync (emitted by anim/choreography, consumed by audio) */
+  'unit:footfall': { pieceId: number; kind: 'foot' | 'hoof' | 'heavy' | 'wheel' };
+  'unit:moveLoop': { pieceId: number; kind: 'hoof' | 'rumble'; on: boolean };
+  'cannon:fire': { from: number; to: number };
+  'cannon:impact': { square: number };
 }
 
 export type EventKey = keyof EventMap;
