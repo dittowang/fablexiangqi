@@ -23,17 +23,19 @@ export interface BurstOpts {
   speed?: number;
 }
 
+// wave-2 choreography tune: fewer, LARGER, faster chips that read as hard
+// mineral shards (burst counts live in anim/choreography CHOREO_TUNE)
 export const PARTICLE_TUNE = {
-  gravity: 3.9, // world units / s² (world ≈ 2.7 m per unit)
-  restitution: 0.34,
-  tangentialDamp: 0.45,
+  gravity: 5.4, // world units / s² (world ≈ 2.7 m per unit)
+  restitution: 0.24,
+  tangentialDamp: 0.38,
   spinDamp: 0.25,
-  settleHoldS: 0.7,
-  shrinkS: 0.24,
-  chipR: 0.026,
-  chipThick: 0.008,
-  speedMin: 1.0,
-  speedMax: 2.3,
+  settleHoldS: 0.55,
+  shrinkS: 0.22,
+  chipR: 0.042,
+  chipThick: 0.013,
+  speedMin: 1.5,
+  speedMax: 3.1,
 };
 
 const enum Phase {

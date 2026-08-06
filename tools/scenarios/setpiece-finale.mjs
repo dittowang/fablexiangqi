@@ -9,8 +9,9 @@
  */
 const FEN = '4k4/p7p/P1P3P1P/9/9/R6N1/3R5/9/9/2BA1K3 w';
 
-export default async function run({ page, fx, shot }) {
+export default async function run({ page, fx, shot, opts }) {
   await fx(`fx.setPosition(${JSON.stringify(FEN)})`);
+  if (opts['no-hud']) await fx('fx.setHudVisible(false)');
   await fx('await fx.stepFrames(5)');
   await shot('mate-setup');
 

@@ -75,9 +75,9 @@ const EASY_NOISE_CP = 130;
 /** easy: pool cap — at most this many of the top safe candidates. */
 const EASY_POOL = 5;
 /** medium: probability of playing the verified second-best move. */
-const MEDIUM_SECOND_P = 0.22;
+const MEDIUM_SECOND_P = 0.5;
 /** medium: second-best must verify within this many cp of the best. */
-const MEDIUM_SECOND_CP = 70;
+const MEDIUM_SECOND_CP = 130;
 /** book consult probability per difficulty (hard always). */
 const BOOK_P: Record<Difficulty, number> = { easy: 0.35, medium: 0.65, hard: 1 };
 
@@ -605,13 +605,18 @@ export function searchMove(
       }
     }
   } else if (difficulty === 'medium' && rootMoves.length > 1 && completedDepth > 0) {
-    // occasional second-best: roll first (cheap), then VERIFY the candidate
+    // "a reasonable move, not the engine move": with probability
+    // MEDIUM_SECOND_P, pick among the verified candidates ranked 2..4 that
+    // hold within MEDIUM_SECOND_CP of the best. Each candidate is VERIFIED
     // with a full-window re-search — PVS root scores of non-best moves are
-    // upper bounds, so an unverified "second-best" could hide a blunder.
+    // upper bounds, so an unverified pick could hide a blunder. Weighted
+    // 3:2:1 toward the better candidates; near-mate scores never shaped.
     if (rng.next() < MEDIUM_SECOND_P && bestScore < MATE_NEAR) {
-      const second = rootMoves[1];
-      if (rootMoves[0].score - second.score <= MEDIUM_SECOND_CP) {
-        pos.makeMove(second.move);
+      const verified: RootMove[] = [];
+      for (let i = 1; i < Math.min(4, rootMoves.length); i++) {
+        const cand = rootMoves[i];
+        if (rootMoves[0].score - cand.score > MEDIUM_SECOND_CP) break; // sorted
+        pos.makeMove(cand.move);
         const givesCheck = pos.isCheckSide(enemy);
         const exact = -negamax(
           st,
@@ -620,10 +625,24 @@ export function searchMove(
           INF,
           1,
         );
-        pos.unmakeMove(second.move);
-        if (!st.aborted && rootMoves[0].score - exact <= MEDIUM_SECOND_CP) {
-          second.score = exact;
-          chosen = second;
+        pos.unmakeMove(cand.move);
+        if (st.aborted) break;
+        if (rootMoves[0].score - exact <= MEDIUM_SECOND_CP) {
+          cand.score = exact;
+          verified.push(cand);
+        }
+      }
+      if (verified.length > 0) {
+        const weights = [3, 2, 1];
+        let total = 0;
+        for (let i = 0; i < verified.length; i++) total += weights[i] ?? 1;
+        let roll = rng.next() * total;
+        for (let i = 0; i < verified.length; i++) {
+          roll -= weights[i] ?? 1;
+          if (roll <= 0) {
+            chosen = verified[i];
+            break;
+          }
         }
       }
     }

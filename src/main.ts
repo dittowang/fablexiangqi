@@ -236,6 +236,7 @@ bus.on('game:end', ({ result }) => {
     await runFinale(units, result);
   })();
 });
+if (!debugMode) import('./game/review').then((m) => m.setupReview(controller, units, board, hud!));
 
 let downX = 0;
 let downY = 0;

@@ -85,6 +85,10 @@ async function runOnce({ page, fx, shot }) {
   if (segState.moveCount < 2) throw new Error('match segment stalled (likely mid-run reload)');
   await shot('after-two-moves');
   check(count(l, 'piece-land') >= 2, `real moves: ${count(l, 'piece-land')} piece-land >= 2`);
+  check(
+    count(l, 'check-clear') === 0,
+    `no spurious relief bell on non-check moves (${count(l, 'check-clear')} check-clear)`,
+  );
 
   // --- footfall throttle: 2 foot events EVERY frame for 60 frames (1s of
   // clock time) = 120 events; per-kind gap 0.1s → <= 11 cues logged ---

@@ -80,6 +80,22 @@ export const HUMANOID_TUNE = {
     lungeFrac: 0.24, // pelvis forward shift, of legLen
     thrustArm: -1.2,
   },
+  // advisor: two-part parry → riposte (deflect pose, then jian thrust)
+  attackParry: {
+    duration: 1.3,
+    parry: 0.26,
+    windupEnd: 0.52,
+    strike: 0.68,
+    recover: 0.94,
+  },
+  // general: single decisive overhead cut, unhurried authority, cloak flare
+  attackCut: {
+    duration: 1.55,
+    raise: 0.5,
+    windupEnd: 0.72,
+    strike: 0.88,
+    recover: 1.16,
+  },
   hit: {
     duration: 0.78,
     recoil: 0.3,
@@ -345,6 +361,175 @@ function attackSpec(m: HumanoidMeasure): ClipSpec {
 }
 
 // ---------------------------------------------------------------------------
+// attack: advisor parry → riposte
+// ---------------------------------------------------------------------------
+
+function parrySpec(m: HumanoidMeasure): ClipSpec {
+  const A = HUMANOID_TUNE.attackParry;
+  const b = basePose();
+  const parry: Pose = mergePose(b, {
+    // sharp cross-body deflect: lead arm sweeps across, weight drops back
+    pelvis: { rot: [0.02, -0.14, 0.02], pos: [0, -0.03 * m.legLen, -0.07 * m.legLen] },
+    spine1: { rot: [-0.05, -0.2, -0.03] },
+    spine2: { rot: [-0.07, -0.24, -0.04] },
+    head: { rot: [0, 0.2, 0.02] }, // eyes stay downrange
+    upperArmL: { rot: [-0.85, 0.15, -0.35] }, // deflecting sweep across the body
+    forearmL: { rot: [-0.95, 0.3, 0] },
+    upperArmR: { rot: [0.15, 0.05, -0.2] },
+    forearmR: { rot: [-0.8, 0, 0] },
+    thighL: { rot: [-0.14, 0.05, 0.01] },
+    shinL: { rot: [0.22, 0, 0] },
+    thighR: { rot: [0.18, -0.05, -0.02] },
+    shinR: { rot: [0.34, 0, 0] },
+  });
+  const coil: Pose = mergePose(b, {
+    // gather behind the parry: right hand draws back for the riposte
+    pelvis: { rot: [0.02, 0.22, 0.02], pos: [0, -0.045 * m.legLen, -0.08 * m.legLen] },
+    spine1: { rot: [-0.04, 0.26, -0.02] },
+    spine2: { rot: [-0.06, 0.22, -0.02] },
+    head: { rot: [0.02, -0.24, 0] },
+    upperArmL: { rot: [-0.4, 0, -0.15] }, // lead hand keeps the line
+    forearmL: { rot: [-0.6, 0.2, 0] },
+    upperArmR: { rot: [0.42, 0.12, -0.32] }, // drawn to the ribs
+    forearmR: { rot: [-1.35, 0, 0] },
+    prop: { rot: [2.35, 0, 0] },
+    thighL: { rot: [-0.22, 0.05, 0.01] },
+    shinL: { rot: [0.2, 0, 0] },
+    thighR: { rot: [0.14, -0.05, -0.02] },
+    shinR: { rot: [0.32, 0, 0] },
+  });
+  const strike: Pose = mergePose(b, {
+    // riposte: compact straight thrust, shorter lunge than the soldier
+    pelvis: { rot: [0.05, -0.1, 0], pos: [0, -0.045 * m.legLen, 0.18 * m.legLen] },
+    spine1: { rot: [0.17, -0.14, 0] },
+    spine2: { rot: [0.14, -0.08, 0] },
+    head: { rot: [-0.08, 0, 0] },
+    thighL: { rot: [-0.5, 0.03, 0.01] },
+    shinL: { rot: [0.48, 0, 0] },
+    footL: { rot: [0.04, 0, 0] },
+    thighR: { rot: [0.42, -0.03, -0.02] },
+    shinR: { rot: [0.14, 0, 0] },
+    footR: { rot: [0.36, 0, 0] },
+    upperArmR: { rot: [-1.28, 0.05, 0.05] },
+    forearmR: { rot: [-0.06, 0, 0] },
+    handR: { rot: [0.04, 0, 0] },
+    prop: { rot: [2.8, 0, 0] },
+    upperArmL: { rot: [0.2, 0, 0.32] }, // lead arm sweeps clear
+    forearmL: { rot: [-0.55, 0, 0] },
+  });
+  const recoverP: Pose = mergePose(b, {
+    pelvis: { rot: [0.03, 0.04, 0.01], pos: [0, -0.02 * m.legLen, 0.03 * m.legLen] },
+    spine1: { rot: [0.08, 0.05, 0] },
+    upperArmR: { rot: [-0.35, 0.05, -0.1] },
+    forearmR: { rot: [-0.55, 0, 0] },
+    prop: { rot: [1.0, 0, 0] },
+    thighL: { rot: [-0.26, 0.04, 0.01] },
+    shinL: { rot: [0.28, 0, 0] },
+    thighR: { rot: [0.22, -0.03, -0.01] },
+    shinR: { rot: [0.2, 0, 0] },
+  });
+  const start = mergePose(b, { pelvis: { rot: [0.02, 0.02, 0.018], pos: [0, 0, 0] }, prop: { rot: [0.05, 0, 0] } });
+  return {
+    name: 'attack',
+    duration: A.duration,
+    loop: false,
+    keys: [
+      { t: 0, pose: start },
+      { t: A.parry, pose: parry, ease: 'snapOut' }, // the deflect is instant
+      { t: A.windupEnd, pose: coil, ease: 'easeInOut' },
+      { t: A.strike, pose: strike, ease: 'snapIn' },
+      { t: A.strike + 0.045, pose: strike },
+      { t: A.recover, pose: recoverP, ease: 'easeOut' },
+      { t: A.duration, pose: start, ease: 'easeInOut' },
+    ],
+    markers: { windupEnd: A.windupEnd, strike: A.strike, recover: A.recover },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// attack: general overhead cut
+// ---------------------------------------------------------------------------
+
+function cutSpec(m: HumanoidMeasure): ClipSpec {
+  const A = HUMANOID_TUNE.attackCut;
+  const b = basePose();
+  const raise: Pose = mergePose(b, {
+    // slow, tall raise — the blade climbs overhead, cloak lifts with the spine
+    pelvis: { rot: [-0.02, 0.06, 0.01], pos: [0, 0.01 * m.legLen, -0.04 * m.legLen] },
+    spine1: { rot: [-0.14, 0.1, 0] },
+    spine2: { rot: [-0.18, 0.1, -0.02] },
+    neck: { rot: [-0.08, 0, 0] },
+    head: { rot: [-0.1, 0.02, 0] },
+    clavR: { rot: [0, 0, -0.14] },
+    upperArmR: { rot: [-2.35, 0.12, 0.1] },
+    forearmR: { rot: [-0.42, 0, 0] },
+    handR: { rot: [-0.1, 0, 0] },
+    prop: { rot: [2.3, 0, 0.05] }, // blade re-rotates in grip: edge forward, tip high
+    upperArmL: { rot: [-0.2, 0, 0.4] },
+    forearmL: { rot: [-0.5, 0, 0] },
+    thighL: { rot: [-0.1, 0.05, 0.01] },
+    shinL: { rot: [0.12, 0, 0] },
+    thighR: { rot: [0.08, -0.04, -0.01] },
+    shinR: { rot: [0.14, 0, 0] },
+  });
+  const apex: Pose = mergePose(raise, {
+    // micro-rise at the top — the pause of a man who is not hurried
+    spine2: { rot: [-0.21, 0.08, -0.02], pos: [0, 0.008 * m.legLen, 0] },
+    upperArmR: { rot: [-2.5, 0.12, 0.08] },
+    prop: { rot: [2.45, 0, 0.05] },
+  });
+  const strike: Pose = mergePose(b, {
+    // the cut: torso folds through, blade sweeps down-forward
+    pelvis: { rot: [0.09, -0.06, 0], pos: [0, -0.06 * m.legLen, 0.14 * m.legLen] },
+    spine1: { rot: [0.3, -0.08, 0] },
+    spine2: { rot: [0.26, -0.06, 0.02] }, // cloak snaps forward with this
+    neck: { rot: [0.04, 0, 0] },
+    head: { rot: [-0.06, 0, 0] },
+    clavR: { rot: [0, 0, -0.06] },
+    upperArmR: { rot: [-0.42, -0.08, 0.02] },
+    forearmR: { rot: [-0.1, 0, 0] },
+    handR: { rot: [0.06, 0, 0] },
+    prop: { rot: [1.15, 0, 0.02] }, // blade finishing low-forward
+    upperArmL: { rot: [0.3, 0, 0.42] }, // off arm flares back for balance
+    forearmL: { rot: [-0.4, 0, 0] },
+    thighL: { rot: [-0.44, 0.03, 0.01] },
+    shinL: { rot: [0.42, 0, 0] },
+    footL: { rot: [0.03, 0, 0] },
+    thighR: { rot: [0.38, -0.03, -0.02] },
+    shinR: { rot: [0.12, 0, 0] },
+    footR: { rot: [0.3, 0, 0] },
+  });
+  const recoverP: Pose = mergePose(b, {
+    pelvis: { rot: [0.03, 0.02, 0.01], pos: [0, -0.015 * m.legLen, 0.03 * m.legLen] },
+    spine1: { rot: [0.06, 0, 0] },
+    spine2: { rot: [0.05, 0, 0] },
+    upperArmR: { rot: [-0.25, 0, -0.05] },
+    forearmR: { rot: [-0.6, 0, 0] },
+    prop: { rot: [0.5, 0, 0] },
+    thighL: { rot: [-0.2, 0.04, 0.01] },
+    shinL: { rot: [0.24, 0, 0] },
+    thighR: { rot: [0.18, -0.03, -0.01] },
+    shinR: { rot: [0.16, 0, 0] },
+  });
+  const start = mergePose(b, { pelvis: { rot: [0.02, 0.02, 0.018], pos: [0, 0, 0] }, prop: { rot: [0.05, 0, 0] } });
+  return {
+    name: 'attack',
+    duration: A.duration,
+    loop: false,
+    keys: [
+      { t: 0, pose: start },
+      { t: A.raise, pose: raise, ease: 'easeInOut' }, // unhurried climb
+      { t: A.windupEnd, pose: apex, ease: 'easeOut' },
+      { t: A.strike, pose: strike, ease: 'snapIn' }, // one decisive cut
+      { t: A.strike + 0.05, pose: strike },
+      { t: A.recover, pose: recoverP, ease: 'easeOut' },
+      { t: A.duration, pose: start, ease: 'easeInOut' },
+    ],
+    markers: { windupEnd: A.windupEnd, strike: A.strike, recover: A.recover },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // hit
 // ---------------------------------------------------------------------------
 
@@ -567,10 +752,14 @@ export function makeBreathLayer(m: HumanoidMeasure, rig: ClipRig): THREE.Animati
 // public factory
 // ---------------------------------------------------------------------------
 
+/** Per-unit attack vocabulary (choreography wave 2). */
+export type AttackStyle = 'thrust' | 'parry' | 'cut';
+
 export function humanoidClipSet(
   m: HumanoidMeasure,
   rig: ClipRig,
   walk: WalkParams = DEFAULT_WALK,
+  style: AttackStyle = 'thrust',
 ): Record<AnimState, THREE.AnimationClip> {
   const W = HUMANOID_TUNE.walk;
   const walkClip = buildClip(walkSpec(m, walk), rig);
@@ -579,10 +768,12 @@ export function humanoidClipSet(
   lagBones(walkClip, ['head', 'neck'], W.overlapLagS);
   const idleClip = buildClip(idleSpec(m), rig);
   lagBones(idleClip, ['head'], 0.08);
+  const attackSpecOf =
+    style === 'parry' ? parrySpec(m) : style === 'cut' ? cutSpec(m) : attackSpec(m);
   return {
     idle: idleClip,
     walk: walkClip,
-    attack: buildClip(attackSpec(m), rig),
+    attack: buildClip(attackSpecOf, rig),
     hit: buildClip(hitSpec(m), rig),
     death: buildClip(deathSpec(m), rig),
     victory: buildClip(victorySpec(m), rig),

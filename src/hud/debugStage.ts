@@ -280,7 +280,12 @@ export function mount(_ctx: MountContext): void {
       bus.emit('review:enter', {});
       const ply = 18;
       bus.emit('review:step', { ply, record: game.records[ply - 1] });
-      hud.setBestLineLabels(['俥三退一', '車5平6', '傌七進六']);
+      hud.setBestLineLabels([
+        { label: '俥三退一', side: RED },
+        { label: '車5平6', side: BLACK },
+        { label: '傌七進六', side: RED },
+      ]);
+      hud.setAnalysisProgress(11, 24);
       break;
     }
     case 'intro':

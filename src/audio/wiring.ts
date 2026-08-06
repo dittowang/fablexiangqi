@@ -5,6 +5,8 @@
  *   move:animEnd   → piece-land knock, mass class by the moved piece's type
  *   select         → guzheng pluck, pentatonic pitch by piece type
  *   check          → war drum double-hit; check:cleared → soft damped bell
+ *                    (gated: only after an actual check — GameController
+ *                    emits check:cleared after every non-check move)
  *   capture:beat 2 → capture impact (crack + gong bloom)
  *   capture:beat 3 → pigment disperse (granular scatter)
  *   game:end       → victory/defeat fanfare relative to the human (= Red)
@@ -115,6 +117,7 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
       strideAlt.clear();
       for (const k of Object.keys(lastFootfallT)) delete lastFootfallT[k];
       inEndgame = false;
+      checkActive = false;
       engine.stopAmbient('heartbeat');
       engine.stopAmbient('march');
       underscore.setIntensity(1);
@@ -148,8 +151,23 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
     }),
   );
 
-  un.push(bus.on('check', () => fire('war-drum')));
-  un.push(bus.on('check:cleared', () => fire('check-clear')));
+  // GameController emits check:cleared after EVERY non-check move (it doubles
+  // as the highlight refresh), so gate the relief bell on an actual
+  // check → cleared transition or it would chime after every move.
+  let checkActive = false;
+  un.push(
+    bus.on('check', () => {
+      checkActive = true;
+      fire('war-drum');
+    }),
+  );
+  un.push(
+    bus.on('check:cleared', () => {
+      if (!checkActive) return;
+      checkActive = false;
+      fire('check-clear');
+    }),
+  );
 
   un.push(
     bus.on('capture:beat', ({ beat }) => {

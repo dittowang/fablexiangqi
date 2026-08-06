@@ -387,28 +387,412 @@ export const TREBUCHET_TUNE = {
   throwArc: 2.5, // arm rotation at release-through
 };
 
-export function trebuchetFireClip(rig: ClipRig): THREE.AnimationClip {
+/** the machine keys, parameterized by the arm/sling bone names */
+function trebuchetFireKeys(arm: string, sling: string): PoseKey[] {
   const K = TREBUCHET_TUNE;
   const arc = K.throwArc;
+  return [
+    { t: 0, pose: { [arm]: { rot: [0, 0, 0] }, [sling]: { rot: [0.5, 0, 0] } } },
+    // slow tension take-up — the frame creaks back
+    { t: K.windupEnd, ease: 'easeInOut', pose: { [arm]: { rot: [K.tensionDip, 0, 0] }, [sling]: { rot: [0.72, 0, 0] } } },
+    // counterweight drops: arm accelerates the whole way to release
+    { t: K.strike, ease: 'easeIn', pose: { [arm]: { rot: [arc, 0, 0] } } },
+    { t: 0.66, ease: 'snapIn', pose: { [sling]: { rot: [-1.5, 0, 0] } } }, // sling whips through
+    { t: 0.8, ease: 'easeOut', pose: { [arm]: { rot: [arc + 0.22, 0, 0] }, [sling]: { rot: [-0.6, 0, 0] } } },
+    // damped wobble — heavy beam settling on its axle
+    { t: K.recover, ease: 'easeInOut', pose: { [arm]: { rot: [arc - 0.12, 0, 0] }, [sling]: { rot: [0.3, 0, 0] } } },
+    { t: 1.38, ease: 'easeInOut', pose: { [arm]: { rot: [arc + 0.07, 0, 0] }, [sling]: { rot: [-0.12, 0, 0] } } },
+    { t: 1.72, ease: 'easeInOut', pose: { [arm]: { rot: [arc - 0.03, 0, 0] }, [sling]: { rot: [0.06, 0, 0] } } },
+    { t: K.duration, ease: 'easeOut', pose: { [arm]: { rot: [arc, 0, 0] }, [sling]: { rot: [0, 0, 0] } } },
+  ];
+}
+
+export function trebuchetFireClip(rig: ClipRig): THREE.AnimationClip {
+  const K = TREBUCHET_TUNE;
   const spec: ClipSpec = {
     name: 'attack',
     duration: K.duration,
     loop: false,
-    keys: [
-      { t: 0, pose: { armPivot: { rot: [0, 0, 0] }, slingTip: { rot: [0.5, 0, 0] } } },
-      // slow tension take-up — the frame creaks back
-      { t: K.windupEnd, ease: 'easeInOut', pose: { armPivot: { rot: [K.tensionDip, 0, 0] }, slingTip: { rot: [0.72, 0, 0] } } },
-      // counterweight drops: arm accelerates the whole way to release
-      { t: K.strike, ease: 'easeIn', pose: { armPivot: { rot: [arc, 0, 0] } } },
-      { t: 0.66, ease: 'snapIn', pose: { slingTip: { rot: [-1.5, 0, 0] } } }, // sling whips through
-      { t: 0.8, ease: 'easeOut', pose: { armPivot: { rot: [arc + 0.22, 0, 0] }, slingTip: { rot: [-0.6, 0, 0] } } },
-      // damped wobble — heavy beam settling on its axle
-      { t: K.recover, ease: 'easeInOut', pose: { armPivot: { rot: [arc - 0.12, 0, 0] }, slingTip: { rot: [0.3, 0, 0] } } },
-      { t: 1.38, ease: 'easeInOut', pose: { armPivot: { rot: [arc + 0.07, 0, 0] }, slingTip: { rot: [-0.12, 0, 0] } } },
-      { t: 1.72, ease: 'easeInOut', pose: { armPivot: { rot: [arc - 0.03, 0, 0] }, slingTip: { rot: [0.06, 0, 0] } } },
-      { t: K.duration, ease: 'easeOut', pose: { armPivot: { rot: [arc, 0, 0] }, slingTip: { rot: [0, 0, 0] } } },
-    ],
+    keys: trebuchetFireKeys('armPivot', 'slingTip'),
     markers: { windupEnd: K.windupEnd, strike: K.strike, recover: K.recover },
+  };
+  return buildClip(spec, rig);
+}
+
+// ---------------------------------------------------------------------------
+// wave-2 combat clips: the fire clip retargeted onto the BUILT unit's
+// tArm/tSling bones + the c_-prefixed crew hauling the pull ropes, plus a
+// cocked idle so AUTO_IDLE crossfades the machine back to rest after firing.
+// ---------------------------------------------------------------------------
+
+/** crew rest pose as authored in characters/units buildCannonUnit */
+function crewBasePose(px: string): Pose {
+  return {
+    [`${px}spine1`]: { rot: [-0.14, 0, 0] },
+    [`${px}head`]: { rot: [-0.15, 0, 0] },
+    [`${px}upperArmL`]: { rot: [-0.8, 0, -0.5] },
+    [`${px}upperArmR`]: { rot: [-0.8, 0, 0.5] },
+    [`${px}forearmL`]: { rot: [-0.3, 0.25, 0] },
+    [`${px}forearmR`]: { rot: [-0.3, -0.25, 0] },
+  };
+}
+
+export function trebuchetFireUnitClip(rig: ClipRig, crewPx = 'c_'): THREE.AnimationClip {
+  const K = TREBUCHET_TUNE;
+  const keys = trebuchetFireKeys('tArm', 'tSling');
+  const b = crewBasePose(crewPx);
+  // crew: haul back through the windup, fling free at release, settle
+  keys.push(
+    { t: 0, pose: b },
+    {
+      t: K.windupEnd + 0.06,
+      ease: 'easeInOut',
+      pose: {
+        [`${crewPx}spine1`]: { rot: [-0.46, 0, 0.04] },
+        [`${crewPx}head`]: { rot: [-0.05, 0, 0] },
+        [`${crewPx}pelvis`]: { pos: [0, -0.028, -0.05] },
+        [`${crewPx}upperArmL`]: { rot: [-0.5, 0, -0.42] },
+        [`${crewPx}upperArmR`]: { rot: [-0.5, 0, 0.42] },
+        [`${crewPx}forearmL`]: { rot: [-0.55, 0.2, 0] },
+        [`${crewPx}forearmR`]: { rot: [-0.55, -0.2, 0] },
+        [`${crewPx}thighL`]: { rot: [-0.3, 0.05, 0.02] },
+        [`${crewPx}thighR`]: { rot: [-0.3, -0.05, -0.02] },
+        [`${crewPx}shinL`]: { rot: [0.45, 0, 0] },
+        [`${crewPx}shinR`]: { rot: [0.45, 0, 0] },
+      },
+    },
+    {
+      t: K.strike + 0.05,
+      ease: 'snapOut',
+      pose: {
+        [`${crewPx}spine1`]: { rot: [0.1, 0, -0.03] },
+        [`${crewPx}head`]: { rot: [-0.38, 0, 0] }, // watch the stone fly
+        [`${crewPx}pelvis`]: { pos: [0, 0, 0.015] },
+        [`${crewPx}upperArmL`]: { rot: [-1.9, 0, -0.32] },
+        [`${crewPx}upperArmR`]: { rot: [-1.9, 0, 0.32] },
+        [`${crewPx}forearmL`]: { rot: [-0.22, 0.1, 0] },
+        [`${crewPx}forearmR`]: { rot: [-0.22, -0.1, 0] },
+        [`${crewPx}thighL`]: { rot: [-0.05, 0.05, 0.02] },
+        [`${crewPx}thighR`]: { rot: [-0.05, -0.05, -0.02] },
+        [`${crewPx}shinL`]: { rot: [0.1, 0, 0] },
+        [`${crewPx}shinR`]: { rot: [0.1, 0, 0] },
+      },
+    },
+    { t: 1.5, ease: 'easeInOut', pose: b },
+  );
+  const spec: ClipSpec = {
+    name: 'attack',
+    duration: K.duration,
+    loop: false,
+    keys,
+    markers: { windupEnd: K.windupEnd, strike: K.strike, recover: K.recover },
+  };
+  return buildClip(spec, rig);
+}
+
+/** cocked-rest idle: tiny frame creak + sling sway (no crew tracks — the
+ *  mixer restores the crew's build pose when the fire clip fades out). */
+export function trebuchetIdleUnitClip(rig: ClipRig): THREE.AnimationClip {
+  const T = 4.2;
+  const spec: ClipSpec = {
+    name: 'idle',
+    duration: T,
+    loop: true,
+    keys: sampledKeys(T, 8, (f) => ({
+      tArm: { rot: [0.008 * Math.sin(TAU * f), 0, 0] },
+      tSling: { rot: [0.5 + 0.05 * Math.sin(TAU * f + 1.1), 0.03 * Math.sin(TAU * f * 2), 0] },
+    })),
+  };
+  return buildClip(spec, rig);
+}
+
+// ---------------------------------------------------------------------------
+// horse combat — rider cuts down on the pass; rear-then-topple death
+// ---------------------------------------------------------------------------
+
+export const HORSE_COMBAT_TUNE = {
+  attack: { duration: 1.15, windupEnd: 0.4, strike: 0.56, recover: 0.82 },
+  death: { duration: 1.7, rearAt: 0.5, toppleAt: 0.95, rollZ: 1.38 },
+};
+
+export function horseAttackClip(m: QuadMeasure, rig: ClipRig, px = 'r_'): THREE.AnimationClip {
+  const A = HORSE_COMBAT_TUNE.attack;
+  const riderBase: Pose = {
+    [`${px}spine1`]: { rot: [-0.04, 0, 0] },
+    [`${px}head`]: { rot: [0, 0, 0] },
+    [`${px}upperArmR`]: { rot: [-0.3, 0, 0.28] },
+    [`${px}forearmR`]: { rot: [-0.55, -0.15, 0] },
+    [`${px}prop`]: { rot: [0, 0, 0] },
+  };
+  const spec: ClipSpec = {
+    name: 'attack',
+    duration: A.duration,
+    loop: false,
+    keys: [
+      { t: 0, pose: { ...riderBase, qChest: { rot: [0, 0, 0] }, qNeck: { rot: [0, 0, 0] }, qHead: { rot: [0, 0.16, 0] }, qRoot: { pos: [0, 0, 0] } } },
+      {
+        // windup: horse gathers, rider raises the polearm high
+        t: A.windupEnd,
+        ease: 'easeInOut',
+        pose: {
+          qRoot: { pos: [0, 0.01, -0.02] },
+          qChest: { rot: [-0.05, 0, 0] },
+          qNeck: { rot: [-0.18, 0.06, 0] },
+          qHead: { rot: [-0.1, 0.1, 0] },
+          [`${px}spine1`]: { rot: [-0.1, -0.38, 0.06] },
+          [`${px}head`]: { rot: [0.05, 0.34, 0] },
+          [`${px}upperArmR`]: { rot: [-2.05, 0.15, 0.3] },
+          [`${px}forearmR`]: { rot: [-0.5, -0.1, 0] },
+          [`${px}prop`]: { rot: [0.55, 0, 0] },
+        },
+      },
+      {
+        // strike: cut down across the right side, horse dips into it
+        t: A.strike,
+        ease: 'snapIn',
+        pose: {
+          qRoot: { pos: [0, -0.02, 0.015] },
+          qChest: { rot: [0.09, 0, -0.03] },
+          qNeck: { rot: [0.12, -0.05, 0] },
+          qHead: { rot: [0.08, 0.05, 0] },
+          [`${px}spine1`]: { rot: [0.32, 0.28, -0.18] },
+          [`${px}head`]: { rot: [0.18, 0, 0] },
+          [`${px}upperArmR`]: { rot: [-0.55, -0.3, -0.45] },
+          [`${px}forearmR`]: { rot: [-0.15, -0.05, 0] },
+          [`${px}prop`]: { rot: [-1.2, 0, 0] },
+        },
+      },
+      { t: A.strike + 0.05, pose: { [`${px}upperArmR`]: { rot: [-0.55, -0.3, -0.45] } } },
+      {
+        t: A.recover,
+        ease: 'easeOut',
+        pose: {
+          qRoot: { pos: [0, 0, 0] },
+          qChest: { rot: [0.02, 0, 0] },
+          [`${px}spine1`]: { rot: [0.08, 0.1, -0.05] },
+          [`${px}upperArmR`]: { rot: [-0.5, -0.1, 0.1] },
+          [`${px}forearmR`]: { rot: [-0.45, -0.1, 0] },
+          [`${px}prop`]: { rot: [-0.4, 0, 0] },
+        },
+      },
+      { t: A.duration, ease: 'easeInOut', pose: { ...riderBase, qChest: { rot: [0, 0, 0] }, qNeck: { rot: [0, 0, 0] }, qHead: { rot: [0, 0.16, 0] }, qRoot: { pos: [0, 0, 0] } } },
+    ],
+    markers: { windupEnd: A.windupEnd, strike: A.strike, recover: A.recover },
+  };
+  // no lagBones here: phase-offset overlap is loop-only; one-shot clips
+  // carry their follow-through in the authored keys instead
+  return buildClip(spec, rig);
+}
+
+export function horseDeathClip(m: QuadMeasure, rig: ClipRig, px = 'r_'): THREE.AnimationClip {
+  const D = HORSE_COMBAT_TUNE.death;
+  const drop = m.shoulderH * 0.62;
+  const rear: Pose = {
+    qRoot: { rot: [-0.52, 0, 0], pos: [0, 0.1, -0.06] },
+    qChest: { rot: [-0.12, 0, 0] },
+    qNeck: { rot: [-0.3, 0.08, 0] },
+    qHead: { rot: [-0.22, 0.12, 0] },
+    legFL1: { rot: [-0.95, 0, 0] },
+    legFL2: { rot: [1.25, 0, 0] },
+    legFR1: { rot: [-0.7, 0, 0] },
+    legFR2: { rot: [1.05, 0, 0] },
+    legBL1: { rot: [0.32, 0, 0] },
+    legBL2: { rot: [0.35, 0, 0] },
+    legBR1: { rot: [0.28, 0, 0] },
+    legBR2: { rot: [0.3, 0, 0] },
+    tail1: { rot: [-0.3, 0, 0] },
+    [`${px}spine1`]: { rot: [-0.55, 0, 0.06] },
+    [`${px}head`]: { rot: [-0.3, 0.1, 0] },
+    [`${px}upperArmL`]: { rot: [-1.3, 0, -0.45] },
+    [`${px}upperArmR`]: { rot: [-1.0, 0, 0.4] },
+  };
+  const down: Pose = {
+    qRoot: { rot: [0.12, -0.28, D.rollZ], pos: [0.04, -drop, -0.04] },
+    qChest: { rot: [0.04, 0.05, -0.1] },
+    qNeck: { rot: [0.32, 0.22, -0.1] },
+    qHead: { rot: [0.22, 0.3, 0] },
+    legFL1: { rot: [-0.5, 0, 0] },
+    legFL2: { rot: [0.95, 0, 0] },
+    legFR1: { rot: [-0.35, 0, 0] },
+    legFR2: { rot: [0.8, 0, 0] },
+    legBL1: { rot: [0.45, 0, 0] },
+    legBL2: { rot: [0.9, 0, 0] },
+    legBR1: { rot: [0.35, 0, 0] },
+    legBR2: { rot: [0.75, 0, 0] },
+    tail1: { rot: [0.1, 0.2, 0] },
+    [`${px}spine1`]: { rot: [0.42, 0.12, 0.24] },
+    [`${px}head`]: { rot: [0.25, 0.2, 0.1] },
+    [`${px}upperArmL`]: { rot: [-0.4, 0, 0.3] },
+    [`${px}upperArmR`]: { rot: [-0.15, 0, -0.4] },
+  };
+  const spec: ClipSpec = {
+    name: 'death',
+    duration: D.duration,
+    loop: false,
+    keys: [
+      { t: 0, pose: { qRoot: { rot: [0, 0, 0], pos: [0, 0, 0] }, [`${px}spine1`]: { rot: [-0.04, 0, 0] } } },
+      { t: 0.14, ease: 'snapOut', pose: { qNeck: { rot: [-0.2, 0.05, 0] }, qHead: { rot: [-0.28, 0.1, 0] } } },
+      { t: D.rearAt, ease: 'easeIn', pose: rear },
+      { t: D.toppleAt, ease: 'snapIn', pose: down }, // MASS hits the board
+      {
+        t: D.toppleAt + 0.16,
+        ease: 'easeOut',
+        pose: { qRoot: { rot: [0.12, -0.28, D.rollZ - 0.09], pos: [0.04, -drop + 0.035, -0.04] } },
+      },
+      { t: D.toppleAt + 0.34, ease: 'snapIn', pose: { qRoot: { rot: [0.12, -0.28, D.rollZ + 0.02], pos: [0.04, -drop - 0.01, -0.04] } } },
+      { t: D.duration, ease: 'linear', pose: down },
+    ],
+  };
+  return buildClip(spec, rig);
+}
+
+// ---------------------------------------------------------------------------
+// elephant combat — trunk sweep + tusk toss; kneel-then-roll death
+// ---------------------------------------------------------------------------
+
+export const ELEPHANT_COMBAT_TUNE = {
+  attack: { duration: 1.35, windupEnd: 0.5, strike: 0.68, recover: 1.0 },
+  death: { duration: 2.0, kneelAt: 0.6, rollAt: 1.18, rollZ: 1.12 },
+};
+
+export function elephantAttackClip(m: QuadMeasure, rig: ClipRig, px = 'm_'): THREE.AnimationClip {
+  const A = ELEPHANT_COMBAT_TUNE.attack;
+  const base: Pose = {
+    qRoot: { rot: [0, 0, 0], pos: [0, 0, 0] },
+    qNeck: { rot: [0, 0, 0] },
+    qHead: { rot: [0.04, 0, 0] },
+    trunk1: { rot: [0, 0, 0] },
+    trunk2: { rot: [0.06, 0, 0] },
+    trunk3: { rot: [0.1, 0, 0] },
+    [`${px}spine1`]: { rot: [0, 0, 0] },
+  };
+  const spec: ClipSpec = {
+    name: 'attack',
+    duration: A.duration,
+    loop: false,
+    keys: [
+      { t: 0, pose: base },
+      {
+        // windup: head sinks low-left, trunk coils across the chest
+        t: A.windupEnd,
+        ease: 'easeInOut',
+        pose: {
+          qRoot: { rot: [-0.045, 0, 0.02], pos: [0, -0.012, -0.05] },
+          qChest: { rot: [-0.05, 0.06, 0] },
+          qNeck: { rot: [0.28, 0.3, 0] },
+          qHead: { rot: [0.32, 0.36, 0] },
+          trunk1: { rot: [0.32, 0.42, 0] },
+          trunk2: { rot: [0.55, 0.5, 0] },
+          trunk3: { rot: [0.75, 0.42, 0] },
+          earL: { rot: [0, 0.32, 0] },
+          earR: { rot: [0, -0.3, 0] },
+          [`${px}spine1`]: { rot: [-0.22, 0.1, 0] },
+        },
+      },
+      {
+        // strike: TOSS — head and tusks fling up-right, trunk whips through
+        t: A.strike,
+        ease: 'snapIn',
+        pose: {
+          qRoot: { rot: [0.04, 0, -0.015], pos: [0, 0.035, 0.06] },
+          qChest: { rot: [0.06, -0.05, 0] },
+          qNeck: { rot: [-0.38, -0.28, 0] },
+          qHead: { rot: [-0.45, -0.32, 0] },
+          trunk1: { rot: [-0.5, -0.42, 0] },
+          trunk2: { rot: [-0.72, -0.3, 0] },
+          trunk3: { rot: [-0.85, -0.18, 0] },
+          earL: { rot: [0, 0.45, 0] },
+          earR: { rot: [0, -0.42, 0] },
+          [`${px}spine1`]: { rot: [0.24, -0.08, 0] },
+        },
+      },
+      { t: A.strike + 0.06, pose: { qHead: { rot: [-0.45, -0.32, 0] } } },
+      {
+        t: A.recover,
+        ease: 'easeOut',
+        pose: {
+          qRoot: { rot: [0.01, 0, 0], pos: [0, 0.005, 0.015] },
+          qNeck: { rot: [-0.06, -0.04, 0] },
+          qHead: { rot: [-0.04, -0.04, 0] },
+          trunk1: { rot: [-0.1, -0.08, 0] },
+          trunk2: { rot: [-0.05, -0.02, 0] },
+          trunk3: { rot: [0.02, 0.02, 0] },
+          [`${px}spine1`]: { rot: [0.04, 0, 0] },
+        },
+      },
+      { t: A.duration, ease: 'easeInOut', pose: base },
+    ],
+    markers: { windupEnd: A.windupEnd, strike: A.strike, recover: A.recover },
+  };
+  return buildClip(spec, rig);
+}
+
+export function elephantDeathClip(m: QuadMeasure, rig: ClipRig, px = 'm_'): THREE.AnimationClip {
+  const D = ELEPHANT_COMBAT_TUNE.death;
+  const kneelDrop = m.legLen * 0.42;
+  const rollDrop = m.shoulderH * 0.52;
+  const kneel: Pose = {
+    qRoot: { rot: [0.24, 0, 0.02], pos: [0, -kneelDrop, 0.02] },
+    qChest: { rot: [0.08, 0, 0] },
+    qNeck: { rot: [0.3, 0.05, 0] },
+    qHead: { rot: [0.28, 0.08, 0] },
+    trunk1: { rot: [0.35, 0.05, 0] },
+    trunk2: { rot: [0.5, 0.02, 0] },
+    trunk3: { rot: [0.6, 0, 0] },
+    legFL1: { rot: [-0.3, 0, 0] },
+    legFL2: { rot: [1.35, 0, 0] },
+    legFL3: { rot: [-0.6, 0, 0] },
+    legFR1: { rot: [-0.25, 0, 0] },
+    legFR2: { rot: [1.28, 0, 0] },
+    legFR3: { rot: [-0.55, 0, 0] },
+    legBL1: { rot: [0.2, 0, 0] },
+    legBL2: { rot: [0.3, 0, 0] },
+    legBR1: { rot: [0.18, 0, 0] },
+    legBR2: { rot: [0.28, 0, 0] },
+    earL: { rot: [0, 0.15, 0] },
+    earR: { rot: [0, -0.14, 0] },
+    [`${px}spine1`]: { rot: [0.35, 0, 0.05] },
+    [`${px}head`]: { rot: [0.25, 0.05, 0] },
+  };
+  const down: Pose = {
+    qRoot: { rot: [0.16, -0.12, D.rollZ], pos: [0.05, -rollDrop, 0] },
+    qChest: { rot: [0.05, 0, -0.08] },
+    qNeck: { rot: [0.34, 0.2, -0.12] },
+    qHead: { rot: [0.28, 0.28, -0.06] },
+    trunk1: { rot: [0.25, 0.35, 0] },
+    trunk2: { rot: [0.3, 0.4, 0] },
+    trunk3: { rot: [0.35, 0.42, 0] },
+    legFL1: { rot: [-0.45, 0, 0] },
+    legFL2: { rot: [1.0, 0, 0] },
+    legFR1: { rot: [-0.35, 0, 0] },
+    legFR2: { rot: [0.9, 0, 0] },
+    legBL1: { rot: [0.4, 0, 0] },
+    legBL2: { rot: [0.8, 0, 0] },
+    legBR1: { rot: [0.32, 0, 0] },
+    legBR2: { rot: [0.7, 0, 0] },
+    earL: { rot: [0, 0.4, 0] },
+    earR: { rot: [0, -0.1, 0] },
+    [`${px}spine1`]: { rot: [0.4, 0.1, 0.28] },
+    [`${px}head`]: { rot: [0.3, 0.15, 0.1] },
+  };
+  const spec: ClipSpec = {
+    name: 'death',
+    duration: D.duration,
+    loop: false,
+    keys: [
+      { t: 0, pose: { qRoot: { rot: [0, 0, 0], pos: [0, 0, 0] }, [`${px}spine1`]: { rot: [0, 0, 0] } } },
+      { t: 0.16, ease: 'snapOut', pose: { qHead: { rot: [-0.22, 0.05, 0] }, qNeck: { rot: [-0.15, 0, 0] }, trunk2: { rot: [-0.2, 0, 0] } } },
+      { t: D.kneelAt, ease: 'easeIn', pose: kneel }, // the mass folds to its knees
+      { t: D.kneelAt + 0.22, ease: 'easeOut', pose: kneel },
+      { t: D.rollAt, ease: 'snapIn', pose: down }, // rolls to its side
+      {
+        t: D.rollAt + 0.18,
+        ease: 'easeOut',
+        pose: { qRoot: { rot: [0.16, -0.12, D.rollZ - 0.07], pos: [0.05, -rollDrop + 0.04, 0] } },
+      },
+      { t: D.rollAt + 0.38, ease: 'snapIn', pose: { qRoot: { rot: [0.16, -0.12, D.rollZ + 0.015], pos: [0.05, -rollDrop - 0.012, 0] } } },
+      { t: D.duration, ease: 'linear', pose: down },
+    ],
   };
   return buildClip(spec, rig);
 }

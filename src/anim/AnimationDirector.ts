@@ -159,8 +159,11 @@ export class AnimationDirector {
     next.setEffectiveTimeScale(opts.timeScale ?? 1);
 
     if (INTERRUPTS.has(state as string)) {
-      // hard interrupt: full weight NOW — the windup must not be diluted
-      for (const [, a] of e.actions) if (a !== next && a.isRunning()) a.fadeOut(opts.fade ?? 0.07);
+      // hard interrupt: full weight NOW — the windup must not be diluted.
+      // Clamp-finished one-shots (paused on their last frame) still carry
+      // weight, so they fade too.
+      for (const [, a] of e.actions)
+        if (a !== next && (a.isRunning() || a.getEffectiveWeight() > 0)) a.fadeOut(opts.fade ?? 0.07);
       next.reset().setEffectiveWeight(1).play();
     } else {
       const fade = opts.fade ?? (isWalkIdlePair(e, state) ? 0.18 : 0.25);
@@ -169,10 +172,31 @@ export class AnimationDirector {
         next.crossFadeFrom(prev, fade, false);
       }
       next.play();
+      // stale clamp-finished one-shots must not keep bleeding into the pose
+      for (const [, a] of e.actions)
+        if (a !== next && !a.isRunning() && a.getEffectiveWeight() > 0) a.fadeOut(fade);
     }
     // breath dies with the unit
     const addW = state === 'death' ? 0 : 1;
     for (const a of e.additiveActions) a.setEffectiveWeight(addW);
+  }
+
+  /**
+   * Hard snap back to clean idle: every action stopped dead (clamped death
+   * poses included), additive layers restarted. Used by UnitManager.setPieces
+   * so position snaps never inherit half-faded combat poses.
+   */
+  reset(id: string): void {
+    const e = this.units.get(id);
+    if (!e) return;
+    e.mixer.stopAllAction();
+    for (const a of e.additiveActions) a.reset().setEffectiveWeight(1).play();
+    e.state = 'idle';
+    e.prevClipTime = 0;
+    e.fired.clear();
+    const idle = e.actions.get('idle');
+    if (idle) idle.reset().setEffectiveWeight(1).play();
+    e.mixer.update(0);
   }
 
   /** Pause the current (or given) clip at normalized t01 — capture scrubbing. */

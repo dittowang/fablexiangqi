@@ -89,7 +89,9 @@ interface WaveDef {
 const WAVES: Record<PieceType, WaveDef> = {
   [PieceType.Soldier]: { t0: 0.3, speed: 1.5, cadence: 0.5, foot: 'foot' },
   [PieceType.Cannon]: { t0: 1.6, speed: 1.15, cadence: 0.62, foot: 'wheel' },
-  [PieceType.Horse]: { t0: 3.2, speed: 2.1, cadence: 0.3, foot: 'hoof' },
+  // horses start after the cannons clear the shared file (1/7) — at 3.2 a
+  // horse noses the trebuchet's tail to ~0.15 world units mid-march
+  [PieceType.Horse]: { t0: 3.9, speed: 2.1, cadence: 0.3, foot: 'hoof' },
   [PieceType.Elephant]: { t0: 3.7, speed: 1.45, cadence: 0.78, foot: 'heavy' },
   [PieceType.Chariot]: { t0: 4.6, speed: 2.7, cadence: 0.42, foot: 'wheel' },
   [PieceType.Advisor]: { t0: 5.9, speed: 1.55, cadence: 0.56, foot: 'foot' },
@@ -118,8 +120,9 @@ function staggerOf(p: Piece): number {
 /** off-board march start for a piece (world coords) */
 function marchStart(p: Piece, home: THREE.Vector3): THREE.Vector3 {
   if (p.type === PieceType.Chariot) {
-    // chariots sweep in laterally from the wings
-    return new THREE.Vector3(p.x < 4 ? -7.7 : 7.7, 0, home.z);
+    // chariots sweep in laterally from the wings; keep the start close to
+    // the table edge (~±5.7) so they do not hang visibly in mid-air
+    return new THREE.Vector3(p.x < 4 ? -6.4 : 6.4, 0, home.z);
   }
   // everyone else marches straight down their file from beyond the edge
   return new THREE.Vector3(home.x, 0, p.side === RED ? 7.9 : -7.9);
@@ -308,7 +311,9 @@ const FINALE = {
   driftDeg: 20,
   releaseAtS: 5.9,
   endS: 6.3,
-  rippleBaseS: 0.5,
+  /** wave starts just after the fall thuds (shakeAtS) so it reads while the
+   *  camera is still close and drifting */
+  rippleBaseS: 1.7,
   ripplePerSquareS: 0.17,
 };
 
@@ -332,11 +337,13 @@ function runVictoryFall(units: UnitManager, winner: Side): Promise<void> {
   // slow push toward the losing palace (spring-damped cut, input locked)
   const gp = loserGen ? loserGen.built.root.position : new THREE.Vector3(0, 0, -3.5);
   const loserSide: Side = winner === RED ? 1 : 0;
+  // wide enough that nearby winners stay in frame for the victory ripple,
+  // target nudged toward mid-board off the fallen general
   const pose = {
     azimuthDeg: loserSide === RED ? 164 : 16,
-    pitchDeg: 31,
-    distance: 7.2,
-    target: { x: gp.x, y: 0.45, z: gp.z },
+    pitchDeg: 33,
+    distance: 9.4,
+    target: { x: gp.x, y: 0.45, z: gp.z * 0.74 },
   };
   const release = cam?.cutTo(pose, { lock: true }) ?? ((): void => {});
 

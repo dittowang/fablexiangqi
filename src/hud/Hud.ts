@@ -95,7 +95,9 @@ export class Hud {
   private buttons: { id: HudAction; r: Rect }[] = [];
   private textCache = new Map<string, HTMLCanvasElement>();
   private scrollCache: { canvas: HTMLCanvasElement; key: string } | null = null;
-  private bestLineLabels: string[] = [];
+  private bestLineLabels: { label: string; side: Side }[] = [];
+  private analysisDone = 0;
+  private analysisTotal = 0;
   private unsubs: (() => void)[] = [];
 
   readonly state: HudStateSnapshot = {
@@ -210,8 +212,22 @@ export class Hud {
     this.state.hasSave = hasSave;
   }
 
-  setBestLineLabels(labels: string[]): void {
+  /** best-line row for the review strip; labels are colored by mover side */
+  setBestLineLabels(labels: { label: string; side: Side }[]): void {
     this.bestLineLabels = labels;
+  }
+
+  /** replace the move list wholesale (review entry after snapped replays) */
+  setMoves(records: readonly RecordedMove[]): void {
+    this.state.moves = [...records];
+    this.scrollCache = null;
+  }
+
+  /** review analysis progress: `done` of `total` plies annotated */
+  setAnalysisProgress(done: number, total: number): void {
+    this.analysisDone = done;
+    this.analysisTotal = total;
+    this.scrollCache = null; // quality stamps may have landed
   }
 
   hitTest(x: number, y: number): HudAction | null {
@@ -513,7 +529,8 @@ export class Hud {
     // newest column must be visible: columns run right→left
     this.scrollTarget = Math.max(0, totalW - inner.w);
     const dpr = this.dpr;
-    const key = `${s.moves.length}|${Math.round(this.scrollX)}|${Math.round(inner.w)}x${Math.round(inner.h)}|${u.toFixed(2)}`;
+    const nq = s.moves.reduce((a, m) => a + (m.quality ? 1 : 0), 0);
+    const key = `${s.moves.length}|${nq}|${Math.round(this.scrollX)}|${Math.round(inner.w)}x${Math.round(inner.h)}|${u.toFixed(2)}`;
     if (!this.scrollCache || this.scrollCache.key !== key) {
       const cv = this.scrollCache?.canvas ?? document.createElement('canvas');
       cv.width = Math.max(1, Math.round(inner.w * dpr));
@@ -566,6 +583,15 @@ export class Hud {
           c.beginPath();
           c.arc(cx + colW - 9 * u, cy + numH + 2 * u, 2.4 * u, 0, Math.PI * 2);
           c.fill();
+        }
+        // annotation stamp from the analysis pass (妙/缓/失; good = no stamp)
+        const ann = this.annotationOf(rec);
+        if (ann) {
+          drawGlyph(c, ann.ch, cx + colW - 15 * u, cy + numH + 8 * u, 11 * u, {
+            color: ann.color,
+            jitterSeed: 210 + i,
+            weight: 1.3,
+          });
         }
         if (newest) {
           inkStroke(
@@ -806,7 +832,7 @@ export class Hud {
       case 'checkmate':
         return r.winner === RED ? '將死' : '帥死';
       case 'stalemate':
-        return '困死';
+        return '困毙';
       case 'perpetual-check':
         return '长將';
       case 'resign':
@@ -957,7 +983,7 @@ export class Hud {
       });
     }
 
-    // best line row
+    // best line row — labels colored by the side that plays them
     if (this.bestLineLabels.length) {
       let lx = px + 40 * u;
       const ly = py + ph - 30 * u;
@@ -966,14 +992,70 @@ export class Hud {
         jitterSeed: 74,
       });
       for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
-        const lbl = this.bestLineLabels[i];
-        const color = i % 2 === 0 ? css(CINNABAR, 0.8) : css(INK, 0.72);
-        lx += drawTextH(ctx, lbl, lx + 8 * u, ly, 16 * u, {
+        const { label, side } = this.bestLineLabels[i];
+        const color = side === RED ? css(CINNABAR, 0.85) : css(INK, 0.78);
+        lx += drawTextH(ctx, label, lx + 8 * u, ly, 16 * u, {
           color,
           jitterSeed: 75 + i,
           gap: 1.6 * u,
         });
         lx += 18 * u;
+      }
+    }
+
+    // analysis progress — small ink fraction while the engine reads the game
+    if (this.analysisTotal > 0 && this.analysisDone < this.analysisTotal) {
+      const fs = 12 * u;
+      const fx0 = px + pw - 118 * u;
+      const fy = py + ph - 28 * u;
+      let fx = fx0;
+      fx += drawTextH(ctx, String(this.analysisDone), fx, fy, fs, {
+        color: KIT.ink,
+        jitterSeed: 205,
+        gap: 1.4 * u,
+      });
+      inkStroke(
+        ctx,
+        [
+          [fx + 4 * u, fy + fs * 0.9],
+          [fx + 11 * u, fy - fs * 0.15],
+        ],
+        1.6 * u,
+        KIT.inkSoft,
+        206,
+        0.7,
+      );
+      fx += drawTextH(ctx, String(this.analysisTotal), fx + 15 * u, fy, fs, {
+        color: KIT.inkSoft,
+        jitterSeed: 207,
+        gap: 1.4 * u,
+      });
+      // thin ink fill line under the fraction, filling with progress
+      const barW = 62 * u;
+      const k = this.analysisDone / Math.max(1, this.analysisTotal);
+      inkStroke(
+        ctx,
+        [
+          [fx0, fy + fs + 7 * u],
+          [fx0 + barW, fy + fs + 7 * u],
+        ],
+        1.2 * u,
+        css(INK, 0.22),
+        208,
+        0.5,
+      );
+      if (k > 0.02) {
+        inkStroke(
+          ctx,
+          [
+            [fx0, fy + fs + 7 * u],
+            [fx0 + barW * k, fy + fs + 7 * u],
+          ],
+          2.2 * u,
+          css(GOLD_DEEP, 0.85),
+          209,
+          0.7,
+        );
       }
     }
 

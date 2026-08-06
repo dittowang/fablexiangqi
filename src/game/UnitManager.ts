@@ -1,22 +1,29 @@
 /**
  * UnitManager — binds logical pieces (stable ids 0..31) to built 3D units,
- * drives their movement, animation states, deaths and pigment bursts.
+ * drives their movement, animation states, and (via anim/choreography) the
+ * wave-2 three-beat capture battles.
  *
- * Wave-1 integration scope: standing humanoids (soldier/advisor/general)
- * get the full anim state set (idle/walk/attack/hit/death/victory + breath
- * + foot planting); horse/elephant play quadruped gaits with their riders
- * holding the authored stance; chariots roll wheels exactly with travel;
- * trebuchets slide (heavy drag). Wave-2 choreography replaces captures
- * with the three-beat sequence and per-unit attack vocabulary.
+ * Non-capture moves keep the walk/gait/roll language and additionally emit
+ * the audio contract events: unit:footfall at footfall cadence (foot/hoof/
+ * heavy/wheel), unit:moveLoop on/off for horse (hoof) and chariot (rumble).
+ * Captures are delegated wholesale to the Choreographer: approach+windup →
+ * contact (hold/flash/OTS cut) → knockback/collapse/pigment burst, then the
+ * attacker advances onto the square. animateMove still resolves only after
+ * the FULL sequence (GameController's move:animEnd contract).
+ *
+ * Also registered here: fxHooks.scrubCapture (deterministic beat scrubbing
+ * for the capture harness) and the CameraDirector (bus-event camera cuts).
  */
 import * as THREE from 'three';
 import { animationDirector } from '../anim/AnimationDirector';
 import { rigFromObject } from '../anim/clips';
+import { Choreographer, CHOREO_TUNE, type ChoreoUnit } from '../anim/choreography';
 import { FootPlantController, type FootChain } from '../anim/ik';
 import {
   DEFAULT_WALK,
   humanoidClipSet,
   makeBreathLayer,
+  type AttackStyle,
   type HumanoidMeasure,
   type WalkParams,
 } from '../anim/humanoidClips';
@@ -25,50 +32,53 @@ import {
   HORSE_CANTER,
   HORSE_WALK,
   WheelBinding,
+  elephantAttackClip,
+  elephantDeathClip,
   elephantWalkClip,
+  horseAttackClip,
   horseCanterClip,
+  horseDeathClip,
   horseWalkClip,
   quadIdleClip,
+  trebuchetFireUnitClip,
+  trebuchetIdleUnitClip,
   type QuadMeasure,
 } from '../anim/quadrupedClips';
 import { PigmentBurstSystem } from '../anim/particles';
 import { buildUnit, type BuiltUnit } from '../characters/units';
 import { attachOutlines } from '../render/outlines';
-import { BOARD, MOVE_SPEED, boardToWorld } from '../core/config';
+import { MOVE_SPEED, boardToWorld } from '../core/config';
+import { clock } from '../core/clock';
 import { bus } from '../core/events';
-import {
-  AZURITE,
-  CINNABAR,
-  CINNABAR_LIGHT,
-  GOLD,
-  GOLD_BRIGHT,
-  INK_MID,
-  INK_PALE,
-  MALACHITE,
-  OCHRE_LIGHT,
-  SHELL_WHITE,
-} from '../core/palette';
+import { fxHooks } from '../core/hooks';
+import { visualRng } from '../core/rng';
 import { CHARIOT } from '../characters/parts/machines';
 import {
   PieceType,
   RED,
+  sqX,
+  sqY,
   unitKind,
   type Piece,
   type Side,
+  type UnitKind,
 } from '../core/types';
+import { CameraDirector } from './CameraDirector';
 
 const HUMANOID_TYPES = new Set([PieceType.Soldier, PieceType.Advisor, PieceType.General]);
 const QUAD_TYPES = new Set([PieceType.Horse, PieceType.Elephant]);
-
-const BURST_COLORS: Record<Side, number[]> = {
-  0: [CINNABAR, CINNABAR_LIGHT, GOLD, OCHRE_LIGHT, SHELL_WHITE],
-  1: [INK_MID, INK_PALE, AZURITE, MALACHITE, GOLD_BRIGHT],
-};
 
 const WALK_PARAMS: Partial<Record<PieceType, WalkParams>> = {
   [PieceType.Soldier]: DEFAULT_WALK,
   [PieceType.Advisor]: { strideHz: 1.72, strideLen: 0.22, bounce: 0.7 },
   [PieceType.General]: { strideHz: 1.55, strideLen: 0.23, bounce: 0.8 },
+};
+
+/** per-unit attack vocabulary: soldier thrust / advisor parry / general cut */
+const ATTACK_STYLE: Partial<Record<PieceType, AttackStyle>> = {
+  [PieceType.Soldier]: 'thrust',
+  [PieceType.Advisor]: 'parry',
+  [PieceType.General]: 'cut',
 };
 
 /** army rest facing: units are authored facing +Z */
@@ -82,17 +92,14 @@ function angleLerp(a: number, b: number, k: number): number {
   return a + d * k;
 }
 
-interface ManagedUnit {
-  piece: Piece;
+interface ManagedUnit extends ChoreoUnit {
   built: BuiltUnit;
-  yaw: number;
-  yawTarget: number;
   wheels: WheelBinding[];
-  animKind: 'humanoid' | 'horse' | 'elephant' | 'none';
-  /** falling/hiding bookkeeping */
-  dying: number; // <0 idle; >=0 seconds since death started
-  sinkDeath: boolean;
+  /** design this unit was BUILT as — harness fens can remap ids to new types */
+  kind: UnitKind;
 }
+
+type FootKind = 'foot' | 'hoof' | 'heavy' | 'wheel';
 
 interface Mover {
   u: ManagedUnit;
@@ -103,30 +110,75 @@ interface Mover {
   dur: number;
   prevTravel: number;
   resolve: () => void;
-  victim: ManagedUnit | null;
-  hitFired: boolean;
+  /** footfall cadence (time-based kinds) */
+  footKind: FootKind | null;
+  stepS: number;
+  stepAcc: number;
+  /** wheel ticks fire on travel distance instead */
+  wheelNextDist: number;
+  loopKind: 'hoof' | 'rumble' | null;
 }
 
 export class UnitManager {
   readonly root = new THREE.Group();
   readonly particles = new PigmentBurstSystem();
+  readonly choreo: Choreographer;
+  private cameraDirector: CameraDirector;
   private units = new Map<number, ManagedUnit>();
   private movers: Mover[] = [];
   /** hover/selection lift targets: id → lift amount */
   private lifted = new Map<number, number>();
   private liftCur = new Map<number, number>();
+  /** scrubCapture freezes the unit world so the harness can settle camera */
+  private frozen = false;
+  private scrubBaseline: Piece[] | null = null;
 
   constructor() {
     this.root.name = 'units';
     this.root.add(this.particles.group);
+    this.choreo = new Choreographer(this.root, this.particles);
+    this.cameraDirector = new CameraDirector();
+    fxHooks.scrubCapture = (from, to, beat, t01) => this.scrubCapture(from, to, beat, t01);
+    let animEnds = 0;
+    bus.on('move:animEnd', () => animEnds++);
+    // debug probes for the capture harness
+    if (typeof window !== 'undefined') {
+      queueMicrotask(() => {
+        const w = window as Window & { __fx?: { debug: Record<string, unknown> } };
+        if (!w.__fx) return;
+        w.__fx.debug.choreo = {
+          state: () => this.choreo.debugState(),
+          frozen: () => this.frozen,
+          unfreeze: () => {
+            this.frozen = false;
+          },
+          dump: () => this.debugDump(),
+          animEnds: () => animEnds,
+        };
+      });
+    }
+    void this.cameraDirector;
   }
 
   /** Mount (or re-place) units for the given piece set; snap, no animation. */
   setPieces(pieces: readonly Piece[]): void {
+    this.choreo.cancelAll();
+    this.frozen = false;
+    this.scrubBaseline = null;
+    for (const m of this.movers) {
+      if (m.loopKind) bus.emit('unit:moveLoop', { pieceId: m.u.piece.id, kind: m.loopKind, on: false });
+    }
+    this.movers = [];
     const seen = new Set<number>();
     for (const p of pieces) {
       seen.add(p.id);
       let u = this.units.get(p.id);
+      // harness position injection can bind the same id to a different
+      // design (ids are per-fen); a stale build must be torn down
+      if (u && u.kind !== unitKind(p.side, p.type)) {
+        this.disposeManaged(p.id, u);
+        u = undefined;
+      }
       if (!u) {
         u = this.buildManaged(p);
         this.units.set(p.id, u);
@@ -138,14 +190,54 @@ export class UnitManager {
       u.built.root.rotation.set(0, u.yaw, 0);
       u.built.root.visible = p.alive;
       u.built.root.scale.setScalar(1);
-      u.dying = -1;
+      // machine-collapse residue (chariot wheel tip) snaps back
+      if (u.built.mount?.wheelL) u.built.mount.wheelL.rotation.z = 0;
       if (u.animKind !== 'none' && animationDirector.has(String(p.id))) {
-        animationDirector.setState(String(p.id), 'idle', { restart: true, fade: 0 });
+        animationDirector.reset(String(p.id));
       }
     }
-    // hide any unit not in this position (shouldn't happen with stable ids)
-    for (const [id, u] of this.units) if (!seen.has(id)) u.built.root.visible = false;
-    this.movers = [];
+    // hide any unit not in this position and stamp it dead — stale
+    // alive-flags on hidden units must never leak into scrub baselines
+    for (const [id, u] of this.units)
+      if (!seen.has(id)) {
+        u.built.root.visible = false;
+        u.piece.alive = false;
+      }
+  }
+
+  /** harness probe: root/bone world positions of every visible unit */
+  private debugDump(): Record<string, unknown>[] {
+    const out: Record<string, unknown>[] = [];
+    const v = new THREE.Vector3();
+    for (const [id, u] of this.units) {
+      if (!u.built.root.visible) continue;
+      const row: Record<string, unknown> = {
+        id,
+        kind: u.kind,
+        alive: u.piece.alive,
+        root: u.built.root.position.toArray().map((n) => +n.toFixed(3)),
+      };
+      u.built.root.updateMatrixWorld(true);
+      const key = u.built.mount?.qRoot ?? u.built.mount?.tBase ?? u.built.mount?.mRoot ?? u.built.bones?.root;
+      if (key) {
+        key.getWorldPosition(v);
+        row.keyBone = v.toArray().map((n) => +n.toFixed(3));
+      }
+      out.push(row);
+    }
+    return out;
+  }
+
+  private disposeManaged(id: number, u: ManagedUnit): void {
+    animationDirector.unregisterUnit(String(id));
+    this.root.remove(u.built.root);
+    u.built.root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) mesh.geometry.dispose();
+    });
+    this.units.delete(id);
+    this.liftCur.delete(id);
+    this.lifted.delete(id);
   }
 
   private buildManaged(p: Piece): ManagedUnit {
@@ -168,7 +260,12 @@ export class UnitManager {
         legLen: pelvisY - rootY,
       };
       const clipRig = rigFromObject(built.root);
-      const clips = humanoidClipSet(m, clipRig, WALK_PARAMS[p.type] ?? DEFAULT_WALK);
+      const clips = humanoidClipSet(
+        m,
+        clipRig,
+        WALK_PARAMS[p.type] ?? DEFAULT_WALK,
+        ATTACK_STYLE[p.type] ?? 'thrust',
+      );
       const feet: FootChain[] = [
         { a: B.thighL, b: B.shinL, foot: B.footL, poleLocal: new THREE.Vector3(0, 0, 1) },
         { a: B.thighR, b: B.shinR, foot: B.footR, poleLocal: new THREE.Vector3(0, 0, 1) },
@@ -196,6 +293,8 @@ export class UnitManager {
             idle: quadIdleClip('horse', m, clipRig),
             walk: horseWalkClip(m, clipRig, HORSE_WALK),
             canter: horseCanterClip(m, clipRig, HORSE_CANTER),
+            attack: horseAttackClip(m, clipRig, 'r_'),
+            death: horseDeathClip(m, clipRig, 'r_'),
           },
           kind: 'horse',
         });
@@ -206,6 +305,8 @@ export class UnitManager {
           clips: {
             idle: quadIdleClip('elephant', m, clipRig),
             walk: elephantWalkClip(m, clipRig, ELEPHANT_WALK),
+            attack: elephantAttackClip(m, clipRig, 'm_'),
+            death: elephantDeathClip(m, clipRig, 'm_'),
           },
           kind: 'elephant',
         });
@@ -215,6 +316,19 @@ export class UnitManager {
         new WheelBinding(built.mount.wheelL, CHARIOT.wheelR, 1),
         new WheelBinding(built.mount.wheelR, CHARIOT.wheelR, 1),
       );
+    } else if (p.type === PieceType.Cannon && built.mount) {
+      // the trebuchet: wave-1 fire cycle retargeted onto tArm/tSling + the
+      // c_-prefixed crew hauling the pull ropes; idle = cocked rest creak
+      animKind = 'trebuchet';
+      const clipRig = rigFromObject(built.root);
+      animationDirector.registerUnit(idStr, {
+        root: built.root,
+        clips: {
+          idle: trebuchetIdleUnitClip(clipRig),
+          attack: trebuchetFireUnitClip(clipRig, 'c_'),
+        },
+        kind: 'trebuchet',
+      });
     }
 
     return {
@@ -224,8 +338,7 @@ export class UnitManager {
       yawTarget: restYaw(p.side),
       wheels,
       animKind,
-      dying: -1,
-      sinkDeath: !HUMANOID_TYPES.has(p.type),
+      kind: unitKind(p.side, p.type),
     };
   }
 
@@ -238,15 +351,27 @@ export class UnitManager {
     return new THREE.Vector3(w.x, 0, w.z);
   }
 
+  private aliveAt(x: number, y: number): ManagedUnit | null {
+    for (const u of this.units.values()) if (u.piece.alive && u.piece.x === x && u.piece.y === y) return u;
+    return null;
+  }
+
   /**
-   * Animate a move. Resolves when the mover has arrived and (on captures)
-   * the victim's collapse has been triggered. The caller updates logical
-   * piece coords itself.
+   * Animate a move. Captures run the full three-beat choreography; the
+   * promise resolves only after the whole sequence (move:animEnd contract).
+   * The caller updates logical piece coords itself.
    */
   animateMove(pieceId: number, toX: number, toY: number, victimId: number | null): Promise<void> {
     const u = this.units.get(pieceId);
     if (!u) return Promise.resolve();
     const victim = victimId !== null ? (this.units.get(victimId) ?? null) : null;
+
+    if (victim) {
+      // capture — the marquee: full three-beat battle (u.piece coords are
+      // updated by the sequence when the attacker lands on the square)
+      return this.choreo.startCapture(u, victim, toX, toY);
+    }
+
     const from = u.built.root.position.clone();
     const to = this.worldOf(toX, toY);
     const dist = from.distanceTo(to);
@@ -266,10 +391,30 @@ export class UnitManager {
 
     // gait state
     const id = String(pieceId);
+    const canter = u.animKind === 'horse' && dist > 2.1;
     if (u.animKind === 'humanoid') animationDirector.setState(id, 'walk', { fade: 0.14 });
     else if (u.animKind === 'horse')
-      animationDirector.setState(id, dist > 2.1 ? 'canter' : 'walk', { fade: 0.16 });
+      animationDirector.setState(id, canter ? 'canter' : 'walk', { fade: 0.16 });
     else if (u.animKind === 'elephant') animationDirector.setState(id, 'walk', { fade: 0.2 });
+
+    // audio contract: footfall cadence + movement loops
+    let footKind: FootKind | null = null;
+    let stepS = 0.5;
+    if (u.animKind === 'humanoid') {
+      footKind = 'foot';
+      stepS = 1 / (WALK_PARAMS[u.piece.type]?.strideHz ?? DEFAULT_WALK.strideHz);
+    } else if (u.animKind === 'horse') {
+      footKind = 'hoof';
+      stepS = canter ? CHOREO_TUNE.hoofCanterS : CHOREO_TUNE.hoofWalkS;
+    } else if (u.animKind === 'elephant') {
+      footKind = 'heavy';
+      stepS = CHOREO_TUNE.heavyS;
+    } else {
+      footKind = 'wheel'; // chariot rolls, trebuchet sled scrapes
+    }
+    const loopKind: Mover['loopKind'] =
+      u.animKind === 'horse' ? 'hoof' : u.piece.type === PieceType.Chariot ? 'rumble' : null;
+    if (loopKind) bus.emit('unit:moveLoop', { pieceId, kind: loopKind, on: true });
 
     return new Promise((resolve) => {
       this.movers.push({
@@ -281,37 +426,12 @@ export class UnitManager {
         dur,
         prevTravel: 0,
         resolve,
-        victim,
-        hitFired: false,
+        footKind,
+        stepS,
+        stepAcc: stepS * 0.5,
+        wheelNextDist: CHOREO_TUNE.wheelTickDist * 0.5,
+        loopKind,
       });
-    });
-  }
-
-  /** Trigger death of a unit (already logically captured). */
-  private killUnit(u: ManagedUnit, attacker: ManagedUnit | null): void {
-    const id = String(u.piece.id);
-    u.piece.alive = false;
-    u.dying = 0;
-    const at = u.built.root.position.clone();
-    at.y = 0.45;
-    bus.emit('capture:beat', {
-      beat: 2,
-      attacker: attacker ? attacker.piece : u.piece,
-      victim: u.piece,
-    });
-    if (u.animKind === 'humanoid') {
-      animationDirector.setState(id, 'death');
-    }
-    // pigment dispersal
-    this.particles.burst(at, BURST_COLORS[u.piece.side], {
-      count: u.sinkDeath ? 150 : 90,
-      dir: new THREE.Vector3(0, 1, 0),
-      spread: 0.9,
-    });
-    bus.emit('capture:beat', {
-      beat: 3,
-      attacker: attacker ? attacker.piece : u.piece,
-      victim: u.piece,
     });
   }
 
@@ -325,26 +445,31 @@ export class UnitManager {
   }
 
   update(dt: number): void {
-    // hover/selection lifts (skipped for moving or dying units)
-    const movingIds = new Set(this.movers.map((m) => m.u.piece.id));
+    if (this.frozen) return;
+    // choreography first — the beat-2 hold scales the dt for everything else
+    const effDt = this.choreo.tick(dt);
+
+    // hover/selection lifts (skipped for moving units and active captures)
+    const busyIds = new Set(this.movers.map((m) => m.u.piece.id));
+    const choreoBusy = this.choreo.active;
     for (const [id, u] of this.units) {
       const target =
-        u.piece.alive && !movingIds.has(id) && u.dying < 0 ? (this.lifted.get(id) ?? 0) : 0;
+        u.piece.alive && !busyIds.has(id) && !choreoBusy ? (this.lifted.get(id) ?? 0) : 0;
       const cur = this.liftCur.get(id) ?? 0;
-      const next = cur + (target - cur) * Math.min(1, dt * 10);
+      const next = cur + (target - cur) * Math.min(1, effDt * 10);
       if (Math.abs(next) < 1e-4 && target === 0) {
         this.liftCur.delete(id);
-        if (u.dying < 0 && !movingIds.has(id)) u.built.root.position.y = 0;
+        if (u.piece.alive && !busyIds.has(id) && !choreoBusy) u.built.root.position.y = 0;
       } else {
         this.liftCur.set(id, next);
-        if (u.dying < 0 && !movingIds.has(id)) u.built.root.position.y = next;
+        if (u.piece.alive && !busyIds.has(id) && !choreoBusy) u.built.root.position.y = next;
       }
     }
 
-    // movers
+    // movers (non-capture)
     for (let i = this.movers.length - 1; i >= 0; i--) {
       const m = this.movers[i];
-      m.t += dt;
+      m.t += effDt;
       const k = Math.min(1, m.t / m.dur);
       // accel/decel ramps, near-constant march between
       const ramp = 0.18;
@@ -361,10 +486,18 @@ export class UnitManager {
       for (const w of m.u.wheels) w.updateFromTravel(travel - m.prevTravel);
       m.prevTravel = travel;
 
-      if (!m.hitFired && m.victim && k > 0.62) {
-        m.hitFired = true;
-        if (m.victim.animKind === 'humanoid')
-          animationDirector.setState(String(m.victim.piece.id), 'hit');
+      // audio contract: footfalls
+      if (m.footKind === 'wheel') {
+        while (travel >= m.wheelNextDist) {
+          m.wheelNextDist += CHOREO_TUNE.wheelTickDist;
+          bus.emit('unit:footfall', { pieceId: m.u.piece.id, kind: 'wheel' });
+        }
+      } else if (m.footKind) {
+        m.stepAcc += effDt;
+        if (m.stepAcc >= m.stepS) {
+          m.stepAcc = 0;
+          bus.emit('unit:footfall', { pieceId: m.u.piece.id, kind: m.footKind });
+        }
       }
 
       if (k >= 1) {
@@ -372,8 +505,9 @@ export class UnitManager {
         m.u.built.root.position.copy(m.to);
         m.u.yawTarget = restYaw(m.u.piece.side);
         const id = String(m.u.piece.id);
-        if (m.u.animKind !== 'none') animationDirector.setState(id, 'idle', { fade: 0.22 });
-        if (m.victim) this.killUnit(m.victim, m.u);
+        if (m.u.animKind !== 'none' && m.u.animKind !== 'trebuchet')
+          animationDirector.setState(id, 'idle', { fade: 0.22 });
+        if (m.loopKind) bus.emit('unit:moveLoop', { pieceId: m.u.piece.id, kind: m.loopKind, on: false });
         m.resolve();
       }
     }
@@ -381,29 +515,14 @@ export class UnitManager {
     // yaw springs
     for (const u of this.units.values()) {
       if (u.yaw !== u.yawTarget) {
-        u.yaw = angleLerp(u.yaw, u.yawTarget, Math.min(1, dt * 7.5));
+        u.yaw = angleLerp(u.yaw, u.yawTarget, Math.min(1, effDt * 7.5));
         if (Math.abs(u.yaw - u.yawTarget) < 0.004) u.yaw = u.yawTarget;
         u.built.root.rotation.y = u.yaw;
       }
-      // death bookkeeping
-      if (u.dying >= 0) {
-        u.dying += dt;
-        if (u.sinkDeath) {
-          // mounts/machines: tilt + sink under the pigment burst (wave-2
-          // choreography replaces this with authored collapses)
-          const s = Math.min(1, u.dying / 0.9);
-          u.built.root.position.y = -0.55 * s * s;
-          u.built.root.rotation.z = 0.24 * s;
-        }
-        if (u.dying > 2.05) {
-          u.built.root.visible = false;
-          u.dying = -1;
-        }
-      }
     }
 
-    animationDirector.update(dt);
-    this.particles.update(dt);
+    animationDirector.update(effDt);
+    this.particles.update(effDt);
   }
 
   /** immediate victory/defeat states at match end */
@@ -414,5 +533,44 @@ export class UnitManager {
       if (winner === -1) continue;
       if (u.piece.side === winner) animationDirector.setState(id, 'victory', { fade: 0.3 });
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // scrubCapture — deterministic beat scrubbing for the capture harness
+  // -------------------------------------------------------------------------
+
+  /**
+   * Stage the capture from→to and simulate forward to the normalized time
+   * t01 inside the given beat, then FREEZE the unit world (subsequent
+   * stepFrames let the camera spring settle onto the held contact frame).
+   * Repeat calls restore the pre-capture layout first — deterministic.
+   */
+  async scrubCapture(from: number, to: number, beat: 1 | 2 | 3, t01: number): Promise<void> {
+    if (!clock.deterministic) throw new Error('scrubCapture requires deterministic mode');
+    this.frozen = false;
+    if (this.scrubBaseline) {
+      const base = this.scrubBaseline;
+      this.setPieces(base); // clears scrubBaseline
+      this.scrubBaseline = base;
+    } else {
+      const base = [...this.units.values()]
+        .filter((u) => u.piece.alive)
+        .map((u) => ({ ...u.piece }));
+      this.scrubBaseline = base;
+    }
+    visualRng.reseed(0x5eed ^ (from * 91 + to));
+    const att = this.aliveAt(sqX(from), sqY(from));
+    const vic = this.aliveAt(sqX(to), sqY(to));
+    if (!att) throw new Error(`scrubCapture: no unit on square ${from}`);
+    if (!vic) throw new Error(`scrubCapture: no victim on square ${to}`);
+    void this.choreo.startCapture(att, vic, sqX(to), sqY(to));
+    const seq = this.choreo.current;
+    if (!seq) throw new Error('scrubCapture: sequence failed to start');
+    const target = seq.scrubTarget(beat, Math.min(1, Math.max(0, t01)));
+    let guard = 0;
+    while (!seq.done && seq.rawElapsed < target - 1e-6 && guard++ < 8000) {
+      this.update(Math.min(1 / 90, Math.max(1e-4, target - seq.rawElapsed)));
+    }
+    this.frozen = true;
   }
 }

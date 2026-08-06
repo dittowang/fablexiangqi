@@ -45,12 +45,19 @@ interface Pending {
   slot: number;
 }
 
+interface Placement {
+  slot: number;
+  side: Side;
+  x: number;
+  z: number;
+}
+
 export class CapturedRow {
   private pending: Pending[] = [];
   /** slot counters per victim side (RED victims → −X row, BLACK → +X row) */
   private counts: [number, number] = [0, 0];
   /** ids currently laid out in a row (so a re-sync knows whom to revive) */
-  private placed = new Map<number, number>(); // id → slot
+  private placed = new Map<number, Placement>();
   private updater = (dt: number): void => this.update(dt);
 
   constructor(private units: UnitManager) {
@@ -99,7 +106,6 @@ export class CapturedRow {
   }
 
   private update(dt: number): void {
-    if (!this.pending.length) return;
     for (let i = this.pending.length - 1; i >= 0; i--) {
       const p = this.pending[i];
       p.t += dt;
@@ -108,6 +114,21 @@ export class CapturedRow {
       // live path: the death pose is already clamped on the mixer — do not
       // repose, just carry the body to the edge.
       this.place(p.id, p.side, p.slot, { repose: false });
+    }
+    // guard: UnitManager.setPieces (snapped moves, takebacks) hides dead
+    // units and resets their transforms/mixers. Re-assert any disturbed
+    // placement — reposed, since the mixer may have been reset to idle.
+    for (const [id, pl] of this.placed) {
+      const u = this.units.unit(id);
+      if (!u || u.piece.alive) continue; // resurrection is syncDead's job
+      const root = u.built.root;
+      if (
+        !root.visible ||
+        Math.abs(root.position.x - pl.x) > 1e-3 ||
+        Math.abs(root.position.z - pl.z) > 1e-3
+      ) {
+        this.place(id, pl.side, pl.slot, { repose: true });
+      }
     }
   }
 
@@ -152,7 +173,7 @@ export class CapturedRow {
       root.rotation.set(0, yaw, sx > 0 ? 0.5 : -0.5);
       root.scale.setScalar(0.92);
     }
-    this.placed.set(id, slot);
+    this.placed.set(id, { slot, side, x, z });
   }
 
   /**
