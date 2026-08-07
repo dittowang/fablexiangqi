@@ -26,7 +26,11 @@ export interface BurstOpts {
 // wave-2 choreography tune: fewer, LARGER, faster chips that read as hard
 // mineral shards (burst counts live in anim/choreography CHOREO_TUNE)
 export const PARTICLE_TUNE = {
-  gravity: 5.4, // world units / s² (world ≈ 2.7 m per unit)
+  // heavy fall: small hard debris reads right at faster-than-real gravity.
+  // 5.4 sent chips ~2.8 units up and left them hanging near apex for ~1 s
+  // after the victim had already collapsed (crit: "floaty confetti").
+  gravity: 10.5, // world units / s² (world ≈ 2.7 m per unit)
+  riseBoost: 0.16, // fraction of speed added to vel.y — chips POP, then DROP
   restitution: 0.24,
   tangentialDamp: 0.38,
   spinDamp: 0.25,
@@ -236,7 +240,7 @@ export class PigmentBurstSystem {
         .add(dir)
         .normalize();
       c.vel.copy(_tmp).multiplyScalar(speed);
-      c.vel.y = Math.abs(c.vel.y) * 0.9 + speed * 0.35; // always some rise — chips POP
+      c.vel.y = Math.abs(c.vel.y) * 0.9 + speed * T.riseBoost; // some rise — chips POP
       c.spinAxis
         .set(visualRng.noise(), visualRng.noise(), visualRng.noise())
         .normalize();
@@ -257,6 +261,15 @@ export class PigmentBurstSystem {
 
   update(dt: number): void {
     for (const p of this.pools) p.update(dt);
+  }
+
+  /** debug probe: per-active-chip [phase, y, |vel|] rows */
+  probeChips(): [number, number, number][] {
+    const out: [number, number, number][] = [];
+    for (const p of this.pools)
+      for (const c of p.chips)
+        if (c.phase !== 0) out.push([c.phase, +c.pos.y.toFixed(3), +c.vel.length().toFixed(3)]);
+    return out;
   }
 
   /** active chip count (for tests/debug) */

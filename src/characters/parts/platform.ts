@@ -39,24 +39,30 @@ export function addPlinth(asm: UnitAssembler, army: Army, bone: THREE.Bone): voi
     Math.PI / 8,
   );
   asm.rigid(army.lacquer, band, bone);
-  // engraved top roundel placeholder — recessed ivory disc + concentric groove
+  // engraved top roundel placeholder — recessed ivory disc + concentric
+  // groove. Profile runs OUTER→CENTER so the lathe's up-facing surfaces
+  // actually face +Y (center-out winding flipped every face downward: the
+  // plinth top was invisible from above, reading as a see-through hole in
+  // silhouette mode and letting the ground show through the base in-game).
   const roundel = facetedLathe(
     [
-      [0, H * 0.88],
-      [R * 0.42, H * 0.88],
-      [R * 0.45, H * 0.94],
-      [R * 0.58, H * 0.94],
-      [R * 0.62, H * 0.86],
-      [R * 0.65, H * 1.0],
       [R * 0.66, H * 1.0],
+      [R * 0.65, H * 1.0],
+      [R * 0.62, H * 0.86],
+      [R * 0.58, H * 0.94],
+      [R * 0.45, H * 0.94],
+      [R * 0.42, H * 0.88],
+      [0, H * 0.88],
     ],
     8,
     Math.PI / 8,
   );
   asm.rigid('ivory', roundel, bone);
-  // thin gold rim on the roundel recess
-  const rim = ring(R * 0.64, H * 0.06, 8, H * 0.08);
-  xf(rim, { p: [0, H * 0.96, 0] });
+  // gold inlay band lying flat in the roundel recess — wide enough to
+  // survive minification at the far ranks (the old thin raised rim crossed
+  // the recess lip and dissolved into a scatter of gold dots at distance)
+  const rim = ring(R * 0.515, R * 0.055, 8, H * 0.05);
+  xf(rim, { p: [0, H * 0.905, 0] });
   asm.rigid('gold', rim, bone);
 }
 

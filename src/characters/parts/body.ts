@@ -47,6 +47,48 @@ export function addHead(asm: UnitAssembler, rig: HumanoidRig): void {
   xf(nose, { p: [headPos.x, headPos.y, headPos.z + 0.02 * hl] });
   asm.rigid('skin', nose, bones.head);
 
+  // ink facial features — brow + eye strokes and a mouth dash, authored as
+  // thin dark wedges slightly proud of the face facet (gongbi line work as
+  // geometry, so it survives band quantization at portrait range)
+  const inkStrokePair = (verts: [number, number, number][]): void => {
+    const g = authored(verts, [[0, 1, 3], [1, 2, 3], [2, 0, 3], [0, 2, 1]]);
+    const l = g.clone();
+    xf(l, { p: [headPos.x, headPos.y, headPos.z + 0.02 * hl] });
+    asm.rigid('lacquerBlack', l, bones.head);
+    const r = mirrorX(g);
+    xf(r, { p: [headPos.x, headPos.y, headPos.z + 0.02 * hl] });
+    asm.rigid('lacquerBlack', r, bones.head);
+    g.dispose();
+  };
+  // eyes — almond strokes flanking the nose bridge, slight outer-corner lift
+  // (bases sit just PROUD of the face facet ~0.346·hl so the whole stroke
+  // shows, not only a poking tip)
+  inkStrokePair([
+    [0.042 * hl, 0.448 * hl, 0.35 * hl],
+    [0.15 * hl, 0.462 * hl, 0.348 * hl],
+    [0.096 * hl, 0.482 * hl, 0.35 * hl],
+    [0.095 * hl, 0.456 * hl, 0.372 * hl],
+  ]);
+  // brows — rising ink strokes (tuck under helmet brims, read on bare heads)
+  inkStrokePair([
+    [0.038 * hl, 0.525 * hl, 0.346 * hl],
+    [0.152 * hl, 0.558 * hl, 0.344 * hl],
+    [0.082 * hl, 0.558 * hl, 0.346 * hl],
+    [0.09 * hl, 0.54 * hl, 0.368 * hl],
+  ]);
+  // mouth — one firm dash below the nose
+  const mouth = authored(
+    [
+      [-0.055 * hl, 0.158 * hl, 0.322 * hl],
+      [0.055 * hl, 0.158 * hl, 0.322 * hl],
+      [0, 0.128 * hl, 0.322 * hl],
+      [0, 0.148 * hl, 0.344 * hl],
+    ],
+    [[0, 1, 3], [1, 2, 3], [2, 0, 3], [0, 2, 1]],
+  );
+  xf(mouth, { p: [headPos.x, headPos.y, headPos.z + 0.02 * hl] });
+  asm.rigid('lacquerBlack', mouth, bones.head);
+
   // neck column — thick, overlapping both chin and torso apex
   const neck = tube(
     rig.pos('neck').add(new THREE.Vector3(0, -0.035 * rig.p.height, 0)),

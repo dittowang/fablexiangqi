@@ -38,6 +38,10 @@ export const CAMERA_DIRECTOR_TUNE = {
     sideDegChariot: 50,
     targetY: 0.42,
     targetBias: 0.34,
+    /** projectile captures: the attacker never travels, so the cut aims at
+     *  the IMPACT POINT — a midpoint bias would shove the victim to the
+     *  frame edge at the money frame */
+    targetBiasCannon: 0.1,
     pushAmount: 0.24,
   },
   check: { durS: 0.5, pushAmount: 0.32 },
@@ -49,6 +53,10 @@ export class CameraDirector {
   private captureRelease: (() => void) | null = null;
   /** >= 0 while a check push is holding, seconds elapsed */
   private checkT = -1;
+  /** cannon capture in flight (beat 1 fired, contact pending) — the OTS cut
+   *  LEADS the impact: it starts at fire time so the spring has the whole
+   *  stone flight to converge instead of recentering after the flash */
+  private pendingCannon: { attacker: Piece; victim: Piece } | null = null;
 
   constructor() {
     bus.on('capture:beat', ({ beat, attacker, victim }) => this.onBeat(beat, attacker, victim));
@@ -56,8 +64,10 @@ export class CameraDirector {
     bus.on('game:new', () => {
       this.releaseCapture();
       this.cancelCheck();
+      this.pendingCannon = null;
     });
     bus.on('check', ({ generalSquare }) => this.onCheck(generalSquare));
+    bus.on('cannon:fire', () => this.onCannonFire());
     fxHooks.updaters.add(this.update);
   }
 
@@ -72,38 +82,59 @@ export class CameraDirector {
       // fresh capture: clear any stale framing (scrub restarts, back-to-back)
       this.releaseCapture();
       this.cancelCheck();
+      this.pendingCannon =
+        attacker.type === PieceType.Cannon ? { attacker, victim } : null;
       return;
     }
     if (beat === 2) {
       this.cancelCheck(); // capture cut wins
-      if (this.captureRelease) return;
-      const O = CAMERA_DIRECTOR_TUNE.ots;
-      const A = boardToWorld(attacker.x, attacker.y);
-      const V = boardToWorld(victim.x, victim.y);
-      let dx = A.x - V.x;
-      let dz = A.z - V.z;
-      const len = Math.hypot(dx, dz) || 1;
-      dx /= len;
-      dz /= len;
-      const side = attacker.type === PieceType.Chariot ? O.sideDegChariot : O.sideDeg;
-      const az =
-        (Math.atan2(dx, dz) * 180) / Math.PI + (attacker.side === RED ? side : -side);
-      const target = {
-        x: V.x + (A.x - V.x) * O.targetBias,
-        y: O.targetY,
-        z: V.z + (A.z - V.z) * O.targetBias,
-      };
-      const scale = Math.max(UNIT_SCALE[TYPE_KEY[attacker.type]], UNIT_SCALE[TYPE_KEY[victim.type]]);
-      const distance = O.distanceBase + O.distancePerScale * scale;
-      this.captureRelease = rig.cutTo(
-        { azimuthDeg: az, pitchDeg: O.pitchDeg, distance, target },
-        { lock: true },
-      );
-      rig.pushIn(O.pushAmount, CAPTURE_TIMING.cameraPush);
+      this.pendingCannon = null;
+      // cannon cuts fire early (cannon:fire) — at contact only the push-in
+      // accent lands on the already-settled framing
+      if (!this.captureRelease) this.cutOTS(attacker, victim);
+      rig.pushIn(CAMERA_DIRECTOR_TUNE.ots.pushAmount, CAPTURE_TIMING.cameraPush);
       return;
     }
     // beat 3: user input locked during beat 2 ONLY; the framing itself holds
     rig.setLocked(false);
+  }
+
+  /** the beat-2 over-the-shoulder cut (also fired early at cannon:fire) */
+  private cutOTS(attacker: Piece, victim: Piece): void {
+    const rig = this.rig();
+    if (!rig) return;
+    const O = CAMERA_DIRECTOR_TUNE.ots;
+    const A = boardToWorld(attacker.x, attacker.y);
+    const V = boardToWorld(victim.x, victim.y);
+    let dx = A.x - V.x;
+    let dz = A.z - V.z;
+    const len = Math.hypot(dx, dz) || 1;
+    dx /= len;
+    dz /= len;
+    const side = attacker.type === PieceType.Chariot ? O.sideDegChariot : O.sideDeg;
+    const az =
+      (Math.atan2(dx, dz) * 180) / Math.PI + (attacker.side === RED ? side : -side);
+    const bias = attacker.type === PieceType.Cannon ? O.targetBiasCannon : O.targetBias;
+    const target = {
+      x: V.x + (A.x - V.x) * bias,
+      y: O.targetY,
+      z: V.z + (A.z - V.z) * bias,
+    };
+    const scale = Math.max(UNIT_SCALE[TYPE_KEY[attacker.type]], UNIT_SCALE[TYPE_KEY[victim.type]]);
+    const distance = O.distanceBase + O.distancePerScale * scale;
+    this.captureRelease = rig.cutTo(
+      { azimuthDeg: az, pitchDeg: O.pitchDeg, distance, target },
+      { lock: true },
+    );
+  }
+
+  /** projectile capture: lead the money shot — cut as the stone leaves */
+  private onCannonFire(): void {
+    if (!this.pendingCannon || this.captureRelease) return;
+    const { attacker, victim } = this.pendingCannon;
+    this.pendingCannon = null;
+    this.cancelCheck();
+    this.cutOTS(attacker, victim);
   }
 
   private releaseCapture(): void {

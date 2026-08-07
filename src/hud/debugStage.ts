@@ -179,6 +179,8 @@ export function mount(_ctx: MountContext): void {
     console.error('hud debug stage: #hud canvas missing');
     return;
   }
+  // main.ts hides #hud for the other debug stages; this stage draws on it
+  canvas.style.display = '';
   const params = new URLSearchParams(location.search);
   const screen = params.get('screen') ?? 'play';
 
@@ -210,6 +212,8 @@ export function mount(_ctx: MountContext): void {
         check: rec.check,
         record: rec,
       });
+      // the HUD holds notation back until the choreography resolves
+      bus.emit('move:animEnd', { move: rec.move });
     }
   };
 
@@ -252,6 +256,7 @@ export function mount(_ctx: MountContext): void {
           check: rec.check,
           record: rec,
         });
+        bus.emit('move:animEnd', { move: rec.move });
         if (rec.check) {
           bus.emit('check', { side: (1 - rec.side) as Side, generalSquare: 0 });
         }
@@ -273,6 +278,7 @@ export function mount(_ctx: MountContext): void {
       emitMoves(24);
       const result: GameResult = { winner: RED, reason: 'checkmate' };
       bus.emit('game:end', { result });
+      hud.showEnd(); // in the real game integration reveals this post-finale
       break;
     }
     case 'review': {

@@ -82,7 +82,10 @@ fxHooks.cameraRig = rig;
 const pipeline = new GongbiPipeline(renderer, scene, rig.camera);
 const adaptive = new AdaptiveDpr(
   (dpr) => pipeline.setSize(innerWidth, innerHeight, Math.min(dpr, devicePixelRatio)),
-  { budgetMs: 20, log: false }, // rAF-delta feeding per render/debugStage findings
+  // rAF-delta feeding per render/debugStage findings: at 60Hz vsync the
+  // delta EMA floors at ~16.7ms, so recovery must trigger below 0.9×20=18ms
+  // (the default 0.65×budget=13ms would make every step-down permanent)
+  { budgetMs: 20, upFraction: 0.9, log: false },
 );
 
 // ---------------------------------------------------------------------------
@@ -100,7 +103,9 @@ if (!debugMode) {
   addEventListener('pointerdown', unlock, { once: false });
   addEventListener('keydown', unlock, { once: false });
   hud.showMenu(controller.hasSave());
-} else {
+} else if (!params.has('hud')) {
+  // hide the game HUD canvas for non-HUD debug stages only; the ?hud stage
+  // mounts its own Hud / glyph sheet onto this same canvas and needs it shown
   (document.getElementById('hud') as HTMLCanvasElement).style.display = 'none';
 }
 
@@ -232,8 +237,15 @@ function startGame(d: Difficulty, opts: { intro?: boolean } = {}): void {
 }
 bus.on('game:end', ({ result }) => {
   void (async () => {
-    const { runFinale } = await import('./game/SetPieces');
-    await runFinale(units, result);
+    // the result card waits for the finale set piece (general's fall +
+    // victory ripple) so the modal never occludes it; play-chrome buttons
+    // (新局 etc.) stay reachable underneath for impatient players
+    try {
+      const { runFinale } = await import('./game/SetPieces');
+      await runFinale(units, result);
+    } finally {
+      hud?.showEnd();
+    }
   })();
 });
 if (!debugMode) import('./game/review').then((m) => m.setupReview(controller, units, board, hud!));
@@ -296,22 +308,30 @@ let silhouetteOn = false;
 const savedMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
 const savedVis = new Map<THREE.Object3D, boolean>();
 
+/** swap materials for every mesh not yet claimed by silhouette mode — run
+ * again each frame while the mode is on, so meshes created AFTER the toggle
+ * (rebuilt gallery rows, respawned units, particles) join the mode instead
+ * of rendering full-colour against the paper ground */
+function applySilhouette(): void {
+  scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    const tag = o.userData.silhouette as string | undefined;
+    if (tag === 'hide') {
+      if (!savedVis.has(o)) savedVis.set(o, o.visible);
+      o.visible = false;
+      return;
+    }
+    if (!mesh.isMesh || savedMats.has(mesh)) return;
+    savedMats.set(mesh, mesh.material);
+    mesh.material = tag === 'unit' ? silhouetteBlack : silhouetteWhite;
+  });
+}
+
 function setSilhouette(on: boolean): void {
   if (on === silhouetteOn) return;
   silhouetteOn = on;
   if (on) {
-    scene.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      const tag = o.userData.silhouette as string | undefined;
-      if (tag === 'hide') {
-        savedVis.set(o, o.visible);
-        o.visible = false;
-        return;
-      }
-      if (!mesh.isMesh) return;
-      savedMats.set(mesh, mesh.material);
-      mesh.material = tag === 'unit' ? silhouetteBlack : silhouetteWhite;
-    });
+    applySilhouette();
     hud?.setVisible(false);
   } else {
     for (const [mesh, mat] of savedMats) mesh.material = mat;
@@ -367,8 +387,12 @@ function frame(): void {
     hintClearAt = -1;
     board.clearMarks();
   }
-  if (silhouetteOn) renderer.render(scene, rig.camera);
-  else pipeline.render(dt);
+  if (silhouetteOn) {
+    applySilhouette(); // meshes born since the toggle join the mode
+    renderer.render(scene, rig.camera);
+  } else {
+    pipeline.render(dt);
+  }
 }
 
 function loop(nowMs: number): void {
@@ -494,6 +518,34 @@ const fx: FxApi = {
 window.__fx = fx;
 (window as unknown as Record<string, unknown>).__sq = sq;
 
+// performance-owner hooks: live renderer memory counts (leak checks) and
+// the main adaptive-DPR governor (synthetic ladder verification)
+fx.debug.perf = {
+  memory: () => ({
+    geometries: renderer.info.memory.geometries,
+    textures: renderer.info.memory.textures,
+    programs: renderer.info.programs?.length ?? 0,
+  }),
+  adaptive: {
+    dpr: () => adaptive.dpr,
+    ema: () => adaptive.emaMs,
+    note: (ms: number) => adaptive.noteFrame(ms),
+    history: () => adaptive.history.slice(),
+  },
+};
+
+// HUD snapshot probe (fix verification: record timing, end-card gating)
+fx.debug.hud = {
+  state: () =>
+    hud
+      ? {
+          screen: hud.state.screen,
+          moves: hud.state.moves.map((m) => m.label),
+          result: hud.state.result,
+        }
+      : null,
+};
+
 // harness hooks for controller flows that normally require pointer input
 fx.debug.game = {
   takeback: () => bus.emit('ui:takeback', {}),
@@ -502,6 +554,7 @@ fx.debug.game = {
   hasSave: () => controller.hasSave(),
   busy: () => controller.isBusy(),
   records: () => controller.records_().map((r) => ({ label: r.label, check: r.check })),
+  searching: () => (controller as unknown as { searching: boolean }).searching,
   clickSquare: (s: number) => controller.clickSquare(s),
 };
 

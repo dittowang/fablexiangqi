@@ -45,6 +45,9 @@ export class GameController {
   readonly humanSide: Side = RED;
 
   private pos: Position = Position.fromFen(START_FEN);
+  /** the position `records` are relative to (SearchRequest contract: the
+   *  worker replays `history` on top of `fen`, so fen must be the BASE) */
+  private baseFen: string = START_FEN;
   private pieces: Piece[] = [];
   private records: RecordedMove[] = [];
   private hashHistory: number[] = [];
@@ -56,6 +59,7 @@ export class GameController {
   private selected: Piece | null = null;
   private busy = false; // an animation or AI turn is in flight
   private worker: Worker | null = null;
+  private searching = false; // a worker search is in flight (busy stays false)
   private reqId = 1;
   private aiSeedRng = new Rng(20260806);
   private started = false;
@@ -82,6 +86,7 @@ export class GameController {
     this.difficulty = save?.difficulty ?? difficulty;
     if (save) this.soundOn = save.soundOn;
     this.pos = Position.fromFen(START_FEN);
+    this.baseFen = START_FEN;
     this.pieces = parseFen(START_FEN).pieces;
     this.records = [];
     this.hashHistory = [this.pos.hash];
@@ -138,10 +143,20 @@ export class GameController {
 
   /** capture-harness position injection (clears history/records) */
   setPosition(fen: string): void {
+    // fail fast on impossible piece counts: the engine's per-side piece
+    // lists hold at most 16 squares (the legal xiangqi maximum), and a
+    // 17-piece side silently corrupts them on the first capture
+    const parsed = parseFen(fen);
+    const counts = [0, 0];
+    for (const p of parsed.pieces) counts[p.side]++;
+    if (counts[0] > 16 || counts[1] > 16) {
+      throw new Error(`setPosition: illegal FEN — ${counts[0]} red / ${counts[1]} black pieces (max 16 per side)`);
+    }
     // reset listeners (HUD move scroll, eval bar) exactly like a fresh match
     bus.emit('game:new', { difficulty: this.difficulty, resumed: false });
     this.pos = Position.fromFen(fen);
-    this.pieces = parseFen(fen).pieces;
+    this.baseFen = this.pos.toFen(); // normalized
+    this.pieces = parsed.pieces;
     this.records = [];
     this.hashHistory = [this.pos.hash];
     this.checkFlags = [];
@@ -333,13 +348,21 @@ export class GameController {
   }
 
   async aiTurn(): Promise<void> {
-    if (this.result || this.busy) return;
+    // `searching` guards the worker-search window, where `busy` is still
+    // false: a second aiTurn entering here would search the same position
+    // and later apply a stale move whose from-square is empty (crash).
+    if (this.result || this.busy || this.searching) return;
+    this.searching = true;
     const side = this.pos.sideToMove;
     const reqId = this.reqId++;
     const req: WorkerRequest = {
       kind: 'search',
       reqId,
-      fen: this.pos.toFen(),
+      // SearchRequest contract: `history` = moves played SINCE `fen`; the
+      // worker replays them on top of it to reach the search root (and to
+      // collect repetition hashes) — so fen must be the game's base, never
+      // the current position (that would replay the game twice)
+      fen: this.baseFen,
       history: this.records.map((r) => r.move),
       timeMs: AI_TIME[this.difficulty],
       difficulty: this.difficulty,
@@ -360,6 +383,7 @@ export class GameController {
       worker.addEventListener('message', onMsg);
       worker.postMessage(req);
     });
+    this.searching = false; // playMove takes over via `busy`
     bus.emit('ai:done', {});
     if (done.best === null) {
       // no legal move: adjudicate (stalemate/mate handled there)
@@ -367,11 +391,18 @@ export class GameController {
       this.finish();
       return;
     }
+    // the position may have been replaced while the worker searched
+    // (harness setPosition / newGame): a stale best move must never apply
+    const best = legalMoves(this.pos).find((m) => moveEq(m, done.best!));
+    if (!best) {
+      console.error('[ai] dropped stale/illegal best move', JSON.stringify(done.best), this.pos.toFen());
+      return;
+    }
     // red-positive eval for the HUD ink bar
     const redScore = side === RED ? done.scoreCp : -done.scoreCp;
     bus.emit('eval:update', { scoreCp: redScore });
     const rec = this.records;
-    await this.playMove(done.best, true);
+    await this.playMove(best, true);
     if (rec.length > 0) rec[rec.length - 1].evalAfter = redScore;
   }
 
@@ -417,6 +448,7 @@ export class GameController {
   private newGameSilent(difficulty: Difficulty): void {
     this.difficulty = difficulty;
     this.pos = Position.fromFen(START_FEN);
+    this.baseFen = START_FEN;
     this.pieces = parseFen(START_FEN).pieces;
     this.records = [];
     this.hashHistory = [this.pos.hash];

@@ -6,11 +6,19 @@
  *
  * Panels:
  *  RIGHT       vertical 棋谱 move scroll (columns top→bottom, right→left)
- *  LEFT-TOP    difficulty seal + 汉/楚 turn stamps + thinking spinner
+ *  LEFT-TOP    difficulty seal + 漢/楚 turn stamps + thinking spinner
  *  LEFT-MID    evaluation silk strip (ink bleeds toward the losing side)
- *  BOTTOM      seal-stamp buttons 悔棋|提示|复盘|新局|音
+ *  LEFT-LOW    seal-stamp buttons 悔棋|提示|复盘|新局|音 docked under the
+ *              eval strip — the bottom-center is reserved for the near rank
+ *              of pieces (low/endgame cameras frame the player's general there)
  *  TOP CENTER  跳过 hint during the intro
  *  plus start menu, end panel, review strip.
+ *
+ * Script-register convention (documented, intentional): everything
+ * in-world or naming the period fiction — board plaques, the move record
+ * notation, the faction stamps 漢/楚, result cards 勝/敗 — uses
+ * traditional forms; interactive modern-UI verbs (悔棋/提示/复盘/新局)
+ * use simplified. 汉 must never appear on screen alongside 漢.
  */
 import { bus } from '../core/events';
 import {
@@ -99,6 +107,12 @@ export class Hud {
   private analysisDone = 0;
   private analysisTotal = 0;
   private unsubs: (() => void)[] = [];
+  /** records committed but still animating — pushed to the scroll at move:animEnd */
+  private pendingRecords: RecordedMove[] = [];
+  /** seconds since the end card was revealed (fade-in) */
+  private endFade = 1;
+  /** remaining seconds of the 将 check announcement stamp */
+  private checkAnnounce = 0;
 
   readonly state: HudStateSnapshot = {
     screen: 'play',
@@ -158,27 +172,44 @@ export class Hud {
         s.result = null;
         s.checkSide = null;
         s.sideToMove = RED;
+        this.pendingRecords = [];
+        this.checkAnnounce = 0;
         this.scrollCache = null;
       }),
       on('intro:start', () => (s.intro = true)),
       on('intro:end', () => (s.intro = false)),
       on('game:phase', (p) => (s.phase = p.phase)),
       on('game:end', (p) => {
+        // store the result only; the end card is revealed via showEnd()
+        // once the finale set piece has played out (integration calls it)
         s.result = p.result;
-        s.screen = 'end';
       }),
       on('move:made', (p) => {
-        s.moves.push(p.record);
+        // notation is held back until the move's choreography resolves —
+        // pushing at commit would spoil captures ~2s before contact
         s.sideToMove = (1 - p.record.side) as Side;
-        this.scrollCache = null;
+        this.pendingRecords.push(p.record);
+      }),
+      on('move:animEnd', () => {
+        const rec = this.pendingRecords.shift();
+        if (rec) {
+          s.moves.push(rec);
+          this.scrollCache = null;
+        }
       }),
       on('move:undone', (p) => {
+        this.pendingRecords = [];
         s.moves.splice(Math.max(0, s.moves.length - p.plies), p.plies);
         s.sideToMove = (s.moves.length % 2) as Side;
         s.checkSide = null;
         this.scrollCache = null;
       }),
-      on('check', (p) => (s.checkSide = p.side)),
+      on('check', (p) => {
+        // announce only fresh checks (the controller re-emits while a
+        // standing check persists across state refreshes)
+        if (s.checkSide !== p.side && !s.result) this.checkAnnounce = 1.6;
+        s.checkSide = p.side;
+      }),
       on('check:cleared', () => (s.checkSide = null)),
       on('ai:thinking', (p) => {
         s.thinking = true;
@@ -212,6 +243,17 @@ export class Hud {
     this.state.hasSave = hasSave;
   }
 
+  /**
+   * Reveal the result card. Called by integration after the finale set
+   * piece (general's fall + victory ripple) completes so the modal never
+   * covers it; fades in from endFade = 0.
+   */
+  showEnd(): void {
+    if (!this.state.result || this.state.screen === 'end') return;
+    this.state.screen = 'end';
+    this.endFade = 0;
+  }
+
   /** best-line row for the review strip; labels are colored by mover side */
   setBestLineLabels(labels: { label: string; side: Side }[]): void {
     this.bestLineLabels = labels;
@@ -220,6 +262,7 @@ export class Hud {
   /** replace the move list wholesale (review entry after snapped replays) */
   setMoves(records: readonly RecordedMove[]): void {
     this.state.moves = [...records];
+    this.pendingRecords = [];
     this.scrollCache = null;
   }
 
@@ -263,6 +306,8 @@ export class Hud {
     this.evalShown += (s.evalTarget - this.evalShown) * k;
     this.scrollX += (this.scrollTarget - this.scrollX) * (1 - Math.exp(-dt * 6));
     if (s.hintFlash > 0) s.hintFlash = Math.max(0, s.hintFlash - dt);
+    if (this.checkAnnounce > 0) this.checkAnnounce = Math.max(0, this.checkAnnounce - dt);
+    if (s.screen === 'end') this.endFade = Math.min(1, this.endFade + dt);
     if (!this.visible) return;
     this.render();
   }
@@ -302,7 +347,29 @@ export class Hud {
     this.renderEvalBar(W, H, u);
     this.renderMoveScroll(W, H, u);
     if (withButtons) this.renderButtons(W, H, u);
+    if (withButtons) this.renderCheckAnnounce(W, H, u);
     if (this.state.intro && withButtons) this.renderSkipHint(W, H, u);
+  }
+
+  /** 将 stamp card on a fresh check — brief, near the top so a casual
+   *  player cannot miss entering check; fades after ~1s. */
+  private renderCheckAnnounce(W: number, H: number, u: number): void {
+    const k = this.checkAnnounce;
+    if (k <= 0 || this.state.result) return;
+    const total = 1.6;
+    const aIn = Math.min(1, (total - k) / 0.12); // fast stamp-down
+    const aOut = Math.min(1, k / 0.45); // ~0.45s fade at the tail
+    const a = Math.min(aIn, aOut);
+    const settle = 1 + 0.08 * Math.max(0, 1 - (total - k) / 0.18); // press-in
+    const sz = 92 * u * settle;
+    this.ctx.save();
+    this.ctx.globalAlpha = a;
+    sealStamp(this.ctx, '將', (W - sz) / 2, 96 * u, sz, {
+      seed: 210,
+      glow: 0.55 * a,
+      alpha: 0.97,
+    });
+    this.ctx.restore();
   }
 
   private renderLeftPanel(W: number, H: number, u: number): void {
@@ -350,7 +417,7 @@ export class Hud {
       ctx.restore();
     };
     const gr = glowFor(RED);
-    sealStamp(ctx, '汉', tx, ty, ts, {
+    sealStamp(ctx, '漢', tx, ty, ts, {
       seed: 42,
       glow: gr.glow,
       glowColor: gr.color,
@@ -473,7 +540,7 @@ export class Hud {
       color: KIT.inkSoft,
       jitterSeed: 5,
     });
-    drawGlyph(this.ctx, '汉', bx + bw / 2 - 8 * u, by + bh + 8 * u, 16 * u, {
+    drawGlyph(this.ctx, '漢', bx + bw / 2 - 8 * u, by + bh + 8 * u, 16 * u, {
       color: css(CINNABAR, 0.85),
       jitterSeed: 5,
     });
@@ -489,7 +556,11 @@ export class Hud {
     const py = 64 * u;
     const ph = H - py - 130 * u;
     if (ph < 160 * u) return;
-    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 51, alpha: 0.78, weave: 0.7 });
+    // double-stamped parchment ground: the 3D scene (chariot wheels,
+    // trebuchet frames) must not ghost through the move text. Same seed →
+    // identical deckle outline; the second pass keeps the graded wash.
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 51, alpha: 1, weave: 0, border: false });
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 51, alpha: 0.9, weave: 0.7 });
 
     // heading 棋谱 (棋 + 谱 not authored → use 棋局)
     drawTextH(ctx, '棋局', px + pw / 2 - 21 * u, py + 10 * u, 20 * u, {
@@ -645,8 +716,12 @@ export class Hud {
   // -- buttons -------------------------------------------------------------
 
   private renderButtons(W: number, H: number, u: number): void {
+    // seal column docked in the left rail beneath the eval strip — dead
+    // space at every camera. The bottom-center is where the near rank of
+    // pieces (the player's own general at low/endgame framing) lives, so
+    // UI must never anchor there.
     const h = 44 * u;
-    const gap = 16 * u;
+    const gap = 12 * u;
     const defs: { id: HudAction; chars: string }[] = [
       { id: 'takeback', chars: '悔棋' },
       { id: 'hint', chars: '提示' },
@@ -654,13 +729,16 @@ export class Hud {
       { id: 'newgame', chars: '新局' },
       { id: 'sound', chars: '音' },
     ];
-    const widths = defs.map((d) => ([...d.chars].length === 1 ? h : h * (0.52 * 2 + 0.42)));
-    const total = widths.reduce((a, b) => a + b, 0) + gap * (defs.length - 1);
-    let x = (W - total) / 2;
-    const y = H - h - 22 * u;
+    const stackH = defs.length * h + (defs.length - 1) * gap;
+    const colCx = (14 + 128 / 2) * u; // center of the left panel column
+    // just under the eval strip (its 漢 foot glyph ends ~24u below the bar)
+    const evalBottom = 248 * u + Math.max(0, Math.min(H - 368 * u, 340 * u));
+    let y = Math.min(evalBottom + 44 * u, H - stackH - 16 * u);
+    y = Math.max(y, 14 * u);
     for (let i = 0; i < defs.length; i++) {
       const d = defs[i];
-      const r = sealStamp(this.ctx, d.chars, x, y, h, {
+      const bw = [...d.chars].length === 1 ? h : h * (0.52 * 2 + 0.42);
+      const r = sealStamp(this.ctx, d.chars, colCx - bw / 2, y, h, {
         seed: 70 + i,
         mode: 'yin',
         lift: this.hover === d.id && this.pressed !== d.id,
@@ -682,7 +760,7 @@ export class Hud {
         );
       }
       this.buttons.push({ id: d.id, r: { x: r.x, y: r.y - 4, w: r.w, h: r.h + 8 } });
-      x += widths[i] + gap;
+      y += h + gap;
     }
   }
 
@@ -761,7 +839,7 @@ export class Hud {
     // title 楚河汉界 in gold
     const ts = 108 * u;
     let tx = px + (pw - ts * 4 - ts * 0.18 * 3) / 2;
-    const chars = '楚河汉界';
+    const chars = '楚河漢界';
     let ci = 0;
     for (const ch of chars) {
       drawGlyph(ctx, ch, tx, py + (ph - ts) / 2, ts, {
@@ -844,6 +922,9 @@ export class Hud {
 
   private renderEnd(W: number, H: number, u: number): void {
     const ctx = this.ctx;
+    ctx.save();
+    // gentle fade-in after the finale releases the stage
+    ctx.globalAlpha = Math.min(1, this.endFade / 0.6);
     ctx.fillStyle = css(INK, 0.34);
     ctx.fillRect(0, 0, W, H);
     const pw = 480 * u;
@@ -887,6 +968,7 @@ export class Hud {
       this.buttons.push({ id: d.id, r });
       bx += bw + gap;
     }
+    ctx.restore();
   }
 
   // -- review strip --------------------------------------------------------
@@ -983,61 +1065,42 @@ export class Hud {
       });
     }
 
-    // best line row — labels colored by the side that plays them
+    // engine variation row — a labelled, visually subordinate suggestion
+    // line (small 佳 seal, smaller muted glyphs, no second ply counter so
+    // it cannot be misread as a second position)
     if (this.bestLineLabels.length) {
-      let lx = px + 40 * u;
-      const ly = py + ph - 30 * u;
-      drawGlyph(ctx, '妙', lx - 22 * u, ly - 2 * u, 17 * u, {
-        color: css(GOLD_DEEP, 0.9),
-        jitterSeed: 74,
+      const ls = 14 * u;
+      const ly = py + ph - 26 * u;
+      sealStamp(ctx, '佳', px + 42 * u, ly - 4 * u, 21 * u, {
+        seed: 176,
+        mode: 'yang',
+        alpha: 0.88,
       });
+      let lx = px + 42 * u + 21 * u + 4 * u;
       for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
         const { label, side } = this.bestLineLabels[i];
-        const color = side === RED ? css(CINNABAR, 0.85) : css(INK, 0.78);
-        lx += drawTextH(ctx, label, lx + 8 * u, ly, 16 * u, {
+        const color = side === RED ? css(CINNABAR, 0.72) : css(INK, 0.62);
+        lx += drawTextH(ctx, label, lx + 8 * u, ly, ls, {
           color,
           jitterSeed: 75 + i,
-          gap: 1.6 * u,
+          gap: 1.4 * u,
         });
-        lx += 18 * u;
+        lx += 15 * u;
       }
     }
 
-    // analysis progress — small ink fraction while the engine reads the game
+    // analysis progress — quiet gold fill line only (numbers would fight
+    // the main ply counter above)
     if (this.analysisTotal > 0 && this.analysisDone < this.analysisTotal) {
-      const fs = 12 * u;
-      const fx0 = px + pw - 118 * u;
-      const fy = py + ph - 28 * u;
-      let fx = fx0;
-      fx += drawTextH(ctx, String(this.analysisDone), fx, fy, fs, {
-        color: KIT.ink,
-        jitterSeed: 205,
-        gap: 1.4 * u,
-      });
-      inkStroke(
-        ctx,
-        [
-          [fx + 4 * u, fy + fs * 0.9],
-          [fx + 11 * u, fy - fs * 0.15],
-        ],
-        1.6 * u,
-        KIT.inkSoft,
-        206,
-        0.7,
-      );
-      fx += drawTextH(ctx, String(this.analysisTotal), fx + 15 * u, fy, fs, {
-        color: KIT.inkSoft,
-        jitterSeed: 207,
-        gap: 1.4 * u,
-      });
-      // thin ink fill line under the fraction, filling with progress
       const barW = 62 * u;
+      const fx0 = px + pw - 118 * u;
+      const fy = py + ph - 22 * u;
       const k = this.analysisDone / Math.max(1, this.analysisTotal);
       inkStroke(
         ctx,
         [
-          [fx0, fy + fs + 7 * u],
-          [fx0 + barW, fy + fs + 7 * u],
+          [fx0, fy],
+          [fx0 + barW, fy],
         ],
         1.2 * u,
         css(INK, 0.22),
@@ -1048,8 +1111,8 @@ export class Hud {
         inkStroke(
           ctx,
           [
-            [fx0, fy + fs + 7 * u],
-            [fx0 + barW * k, fy + fs + 7 * u],
+            [fx0, fy],
+            [fx0 + barW * k, fy],
           ],
           2.2 * u,
           css(GOLD_DEEP, 0.85),
@@ -1059,17 +1122,17 @@ export class Hud {
       }
     }
 
-    // exit — small ink cross top-right
-    const ex = px + pw - 20 * u;
-    const ey = py + 16 * u;
+    // exit — ink cross top-right, sized to be an easy target
+    const ex = px + pw - 24 * u;
+    const ey = py + 20 * u;
     const ehov = this.hover === 'review-exit';
     inkStroke(
       ctx,
       [
-        [ex - 7 * u, ey - 7 * u],
-        [ex + 7 * u, ey + 7 * u],
+        [ex - 10 * u, ey - 10 * u],
+        [ex + 10 * u, ey + 10 * u],
       ],
-      2.4 * u,
+      3 * u,
       ehov ? css(CINNABAR, 0.95) : KIT.inkSoft,
       190,
       0.8,
@@ -1077,17 +1140,17 @@ export class Hud {
     inkStroke(
       ctx,
       [
-        [ex + 7 * u, ey - 7 * u],
-        [ex - 7 * u, ey + 7 * u],
+        [ex + 10 * u, ey - 10 * u],
+        [ex - 10 * u, ey + 10 * u],
       ],
-      2.4 * u,
+      3 * u,
       ehov ? css(CINNABAR, 0.95) : KIT.inkSoft,
       191,
       0.8,
     );
     this.buttons.push({
       id: 'review-exit',
-      r: { x: ex - 14 * u, y: ey - 14 * u, w: 28 * u, h: 28 * u },
+      r: { x: ex - 22 * u, y: ey - 22 * u, w: 44 * u, h: 44 * u },
     });
   }
 }

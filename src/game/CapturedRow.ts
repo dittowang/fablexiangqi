@@ -28,9 +28,14 @@ const HUMANOID_TYPES = new Set([PieceType.Soldier, PieceType.Advisor, PieceType.
 /** moment (s after beat 3) at which we pick the body up — safely past the
  * UnitManager hide at dying > 2.05 so the two writers never race. */
 const PLACE_DELAY_S = 2.2;
+/** absolute ceiling on waiting for the choreographer to release a corpse */
+const PLACE_HARD_CAP_S = 9;
 
-const EDGE_X = 4.62; // just inside the table edge (table half-width 4.85)
-const ROW_SPACING = 0.55;
+// inset from the rim molding so bodies lie flat on the apron surface, not
+// tilted across the rim profile (round-2 minor); overflow rows grow OUTWARD
+// but stay on the tabletop (row 1 tops out at 4.77 < half-width 4.85)
+const EDGE_X = 4.35;
+const ROW_SPACING = 0.42;
 const PER_ROW = 8;
 
 export interface DeadEntry {
@@ -110,6 +115,15 @@ export class CapturedRow {
       const p = this.pending[i];
       p.t += dt;
       if (p.t < PLACE_DELAY_S) continue;
+      // long-travel captures (trebuchet arcs) keep the corpse in the
+      // choreographer's aftermath list well past PLACE_DELAY_S — placing
+      // while that sink still writes root.y makes the body reverse and pop
+      // (round-2 motion blocker). Wait until the choreographer releases the
+      // root (it hides it when the sink completes); hard cap so a path that
+      // never hides cannot orphan the body.
+      const u = this.units.unit(p.id);
+      const released = !u || !u.built.root.visible;
+      if (!released && p.t < PLACE_HARD_CAP_S) continue;
       this.pending.splice(i, 1);
       // live path: the death pose is already clamped on the mixer — do not
       // repose, just carry the body to the edge.

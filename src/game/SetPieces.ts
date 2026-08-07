@@ -25,7 +25,7 @@ import {
   type Piece,
   type Side,
 } from '../core/types';
-import type { UnitManager } from './UnitManager';
+import { gaitSpeed, type UnitManager } from './UnitManager';
 
 type Managed = NonNullable<ReturnType<UnitManager['unit']>>;
 
@@ -117,15 +117,19 @@ function staggerOf(p: Piece): number {
   }
 }
 
-/** off-board march start for a piece (world coords) */
+/**
+ * March start for a piece — ON the table rim, not beyond it. The table is
+ * an elevated 案 with visible legs: starts past the rim had units striding
+ * on thin air at the staging camera (round-2 defect). Units materialize at
+ * the rim edge as their wave begins and every step lands on timber.
+ */
 function marchStart(p: Piece, home: THREE.Vector3): THREE.Vector3 {
   if (p.type === PieceType.Chariot) {
-    // chariots sweep in laterally from the wings; keep the start close to
-    // the table edge (~±5.7) so they do not hang visibly in mid-air
-    return new THREE.Vector3(p.x < 4 ? -6.4 : 6.4, 0, home.z);
+    // chariots sweep in laterally from the wings
+    return new THREE.Vector3(p.x < 4 ? -4.75 : 4.75, 0, home.z);
   }
-  // everyone else marches straight down their file from beyond the edge
-  return new THREE.Vector3(home.x, 0, p.side === RED ? 7.9 : -7.9);
+  // everyone else marches straight down their file from the near/far rim
+  return new THREE.Vector3(home.x, 0, p.side === RED ? 5.25 : -5.25);
 }
 
 interface IntroMover {
@@ -140,6 +144,59 @@ interface IntroMover {
   prevTravel: number;
   waveKey: string;
   foot: FootKind;
+  /** travel interval [liftFrom, liftTo] where the unit rides at liftH to
+   *  clear the raised rim frame; null when the path never crosses it */
+  rim: [number, number] | null;
+  liftH: number;
+  lift: number;
+}
+
+/**
+ * The table's raised rim frame around the silk panel (scene/board.ts
+ * buildTable): outer edge ≈ table half extents (4.85 / 5.35 + bevel),
+ * inner edge ≈ panel hole (4.53 / 5.03 − bevel), top ≈ y 0.054. Entry
+ * paths cross it at y 0 and would clip straight through — so marchers get
+ * a step-up beat: they rise before the rim line, ride level across it and
+ * settle onto the silk on the far side.
+ */
+const RIM = {
+  xInner: 4.5,
+  xOuter: 4.9,
+  zInner: 5.0,
+  zOuter: 5.4,
+  /** ramp lengths along the travel axis, world units */
+  rampUp: 0.55,
+  rampDown: 0.5,
+  /** post-arrival settle rate for units whose ramp-down outlives the march */
+  settleRate: 0.4,
+};
+/** clearance above the rim top per foot kind */
+const RIM_LIFT: Record<FootKind, number> = { foot: 0.085, hoof: 0.1, heavy: 0.11, wheel: 0.11 };
+/** longitudinal half-extent — the WHOLE unit stays clear while its center
+ *  crosses the rim band (trebuchet sled / chariot wheels trail the root) */
+const RIM_HALF_EXT: Record<FootKind, number> = { foot: 0.25, hoof: 0.5, heavy: 0.65, wheel: 0.65 };
+
+/** lift interval along an axis-aligned march (both entry paths are) */
+function rimCrossing(from: THREE.Vector3, foot: FootKind): [number, number] | null {
+  const ext = RIM_HALF_EXT[foot];
+  if (Math.abs(from.x) > RIM.xOuter) {
+    // lateral wing entry — crosses the x band
+    return [Math.abs(from.x) - RIM.xOuter - ext, Math.abs(from.x) - RIM.xInner + ext];
+  }
+  if (Math.abs(from.z) > RIM.zOuter) {
+    // file entry — crosses the z band
+    return [Math.abs(from.z) - RIM.zOuter - ext, Math.abs(from.z) - RIM.zInner + ext];
+  }
+  return null;
+}
+
+/** step-up profile: rise → level ride over the rim → settle to the silk */
+function rimLiftAt(m: IntroMover, travel: number): number {
+  if (!m.rim) return 0;
+  const [a0, a1] = m.rim;
+  if (travel < a0) return m.liftH * smoothstep01((travel - (a0 - RIM.rampUp)) / RIM.rampUp);
+  if (travel <= a1) return m.liftH;
+  return m.liftH * (1 - smoothstep01((travel - a1) / RIM.rampDown));
 }
 
 const INTRO_CAM_FROM = {
@@ -194,6 +251,9 @@ export function runIntro(
       prevTravel: 0,
       waveKey: `${p.side}-${p.type}`,
       foot: wave.foot,
+      rim: rimCrossing(from, wave.foot),
+      liftH: RIM_LIFT[wave.foot],
+      lift: 0,
     });
     u.built.root.position.copy(from);
     u.built.root.visible = false;
@@ -245,7 +305,16 @@ export function runIntro(
     const marchingWaves = new Map<string, IntroMover>();
     let allArrived = true;
     for (const m of movers) {
-      if (m.phase === 2) continue;
+      if (m.phase === 2) {
+        // ramp-down can outlive the march (targets near the rim) — settle
+        // the residual lift in place; runs after units.update so it wins
+        if (m.lift > 0.0005) {
+          allArrived = false;
+          m.lift = Math.max(0, m.lift - RIM.settleRate * dt);
+          m.u.built.root.position.y = m.lift;
+        }
+        continue;
+      }
       allArrived = false;
       const local = t - m.start;
       if (local < 0) continue;
@@ -259,18 +328,26 @@ export function runIntro(
         const yaw = Math.atan2(dir.x, dir.z);
         u.yaw = u.yawTarget = yaw;
         u.built.root.rotation.y = yaw;
-        if (u.animKind === 'humanoid') animationDirector.setState(id, 'walk', { fade: 0.12 });
-        else if (u.animKind === 'horse' || u.animKind === 'elephant')
+        if (u.animKind === 'humanoid') {
+          // parade speeds exceed the natural gait — scale the clip so foot
+          // cadence matches translation (zero skate, hurried-march read)
+          const wave = WAVES[u.piece.type];
+          const ts = Math.max(0.7, Math.min(2.6, wave.speed / gaitSpeed(u.piece.type)));
+          animationDirector.setState(id, 'walk', { fade: 0.12, timeScale: ts });
+        } else if (u.animKind === 'horse' || u.animKind === 'elephant')
           animationDirector.setState(id, 'walk', { fade: 0.16 });
       }
       const k = Math.min(1, local / m.dur);
       const travel = marchEase(k) * m.dist;
       u.built.root.position.copy(m.from).lerp(m.to, travel / m.dist);
+      m.lift = rimLiftAt(m, travel);
+      u.built.root.position.y = m.lift;
       for (const wheel of u.wheels) wheel.updateFromTravel(travel - m.prevTravel);
       m.prevTravel = travel;
       if (k >= 1) {
         m.phase = 2;
         u.built.root.position.copy(m.to);
+        u.built.root.position.y = m.lift;
         u.yawTarget = restYaw(u.piece.side); // spring turns to rest facing
         if (u.animKind !== 'none') animationDirector.setState(id, 'idle', { fade: 0.25 });
       } else if (!marchingWaves.has(m.waveKey)) {

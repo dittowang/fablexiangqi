@@ -91,7 +91,10 @@ export class CameraRig {
         this.goal = { azimuth: 0, pitch: CAMERA.endgamePitchDeg * DEG, distance: CAMERA.defaultDistance * 0.82, target: t.set(0, 0.3, 0) };
         break;
       case 'top':
-        this.goal = { azimuth: 0, pitch: 79 * DEG, distance: CAMERA.defaultDistance, target: t.set(0, 0, 0) };
+        // target biased toward Black's ranks: at 79° pitch the camera sits
+        // south of center, so a (0,0,0) target clipped rank-9 banners while
+        // wasting frame on the near apron (round-2 framing minor)
+        this.goal = { azimuth: 0, pitch: 79 * DEG, distance: CAMERA.defaultDistance, target: t.set(0, 0, -0.55) };
         break;
       case 'ots-red':
         this.goal = { azimuth: 12 * DEG, pitch: 26 * DEG, distance: 6.4, target: t.set(0, 0.5, 0.8) };

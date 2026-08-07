@@ -146,16 +146,16 @@ export function addChariot(asm: UnitAssembler, mb: ChariotBones, army: Army): vo
     6,
   );
   asm.rigid('timber', pole, mb.mRoot);
-  const bar = shaft(0.016, 0.42, 6, 1);
+  const bar = shaft(0.016, 0.54, 6, 1);
   xf(bar, { r: [0, 0, Math.PI / 2] });
   xf(bar, { p: [0, c.floorY + 0.07, c.poleTipZ - 0.02] });
   asm.rigid('timber', bar, mb.mRoot);
   for (const s of [1, -1]) {
     const yoke = sweepTube(
       [
-        new THREE.Vector3(s * 0.17, c.floorY + 0.06, c.poleTipZ - 0.02),
-        new THREE.Vector3(s * 0.17, c.floorY - 0.02, c.poleTipZ),
-        new THREE.Vector3(s * 0.14, c.floorY - 0.09, c.poleTipZ + 0.01),
+        new THREE.Vector3(s * 0.225, c.floorY + 0.06, c.poleTipZ - 0.02),
+        new THREE.Vector3(s * 0.225, c.floorY - 0.02, c.poleTipZ),
+        new THREE.Vector3(s * 0.195, c.floorY - 0.09, c.poleTipZ + 0.01),
       ],
       [0.013, 0.012, 0.009],
       5,
@@ -214,10 +214,13 @@ export const TREB = {
   axleY: 0.55,
   axleZ: -0.02,
   frameX: 0.19,
-  armLen: 0.96,
+  armLen: 0.88,
   /** fraction of arm on the pull (front/+Z) side */
   shortFrac: 0.32,
-  armPitch: 0.72, // radians above horizontal, long end up toward -Z
+  // lowered from 0.72: at 0.72 the resting arm tip crossed a general's
+  // crown when a cannon parks directly in front of the palace (the most
+  // common central-cannon formation) — round-2 scene defect
+  armPitch: 0.55, // radians above horizontal, long end up toward -Z
   sledL: 0.88,
   /** runner center x — runners flank the central plinth medallion */
   runnerX: 0.33,

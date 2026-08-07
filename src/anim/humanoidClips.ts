@@ -76,7 +76,8 @@ export const HUMANOID_TUNE = {
     windupEnd: 0.38,
     strike: 0.5,
     recover: 0.72,
-    coilTwist: 0.28,
+    coilTwist: 0.42,
+    coilCrouchFrac: 0.11, // pelvis drop through the gather, of legLen
     lungeFrac: 0.24, // pelvis forward shift, of legLen
     thrustArm: -1.2,
   },
@@ -98,7 +99,7 @@ export const HUMANOID_TUNE = {
   },
   hit: {
     duration: 0.78,
-    recoil: 0.3,
+    recoil: 0.44,
     staggerFrac: 0.17, // pelvis back shift, of legLen
   },
   death: {
@@ -296,20 +297,29 @@ function attackSpec(m: HumanoidMeasure): ClipSpec {
   const A = HUMANOID_TUNE.attack;
   const b = basePose();
   const coil: Pose = mergePose(b, {
-    pelvis: { rot: [0.02, A.coilTwist * 0.7, 0.02], pos: [0, -0.03 * m.legLen, -0.09 * m.legLen] },
-    spine1: { rot: [-0.06, A.coilTwist, -0.02] },
-    spine2: { rot: [-0.08, A.coilTwist * 0.8, -0.02] },
-    head: { rot: [0.02, -A.coilTwist * 0.9, 0] }, // eyes stay on target
-    thighL: { rot: [-0.2, 0.05, 0.01] },
-    shinL: { rot: [0.18, 0, 0] },
-    thighR: { rot: [0.12, -0.05, -0.02] },
-    shinR: { rot: [0.3, 0, 0] },
-    upperArmR: { rot: [0.35, 0.1, -0.3] }, // elbow drawn back
-    forearmR: { rot: [-1.3, 0, 0] }, // hand couched at the ribs
-    handR: { rot: [-0.1, 0, 0] },
+    // BIG-silhouette gather (reads at the wide staging camera): deep crouch
+    // back, torso wound hard, spear arm cocked HIGH behind the shoulder,
+    // front knee lifted for the plant — not a wrist-only tell
+    pelvis: {
+      rot: [0.06, A.coilTwist * 0.9, 0.03],
+      pos: [0, -A.coilCrouchFrac * m.legLen, -0.16 * m.legLen],
+    },
+    spine1: { rot: [-0.1, A.coilTwist * 1.15, -0.04] },
+    spine2: { rot: [-0.14, A.coilTwist, -0.04] },
+    neck: { rot: [-0.02, -A.coilTwist * 0.6, 0] },
+    head: { rot: [0.04, -A.coilTwist * 1.1, 0] }, // eyes stay on target
+    thighL: { rot: [-0.55, 0.06, 0.02] }, // front knee lifts — step tell
+    shinL: { rot: [0.9, 0, 0] },
+    footL: { rot: [-0.25, 0, 0] },
+    thighR: { rot: [0.22, -0.06, -0.03] }, // rear leg loads under the crouch
+    shinR: { rot: [0.45, 0, 0] },
+    clavR: { rot: [0, 0, -0.12] },
+    upperArmR: { rot: [0.85, 0.15, -0.55] }, // elbow drawn high behind
+    forearmR: { rot: [-1.55, 0, 0] }, // hand couched at the ribs
+    handR: { rot: [-0.15, 0, 0] },
     prop: { rot: [2.4, 0, 0] }, // haft rotates in grip: couched level, tip at the target
-    upperArmL: { rot: [-0.35, 0, 0.35] }, // lead hand points
-    forearmL: { rot: [-0.45, 0, 0] },
+    upperArmL: { rot: [-0.75, 0, 0.5] }, // lead hand thrown forward-up
+    forearmL: { rot: [-0.6, 0, 0] },
   });
   const strike: Pose = mergePose(b, {
     pelvis: { rot: [0.06, -0.12, 0], pos: [0, -0.05 * m.legLen, A.lungeFrac * m.legLen] },
@@ -350,7 +360,9 @@ function attackSpec(m: HumanoidMeasure): ClipSpec {
     loop: false,
     keys: [
       { t: 0, pose: start },
-      { t: A.windupEnd, pose: coil, ease: 'easeInOut' }, // slow gather
+      // easeOut: the snatch-back starts moving IMMEDIATELY, then settles
+      // into the full coil — anticipation reads through the whole windup
+      { t: A.windupEnd, pose: coil, ease: 'easeOut' },
       { t: A.strike, pose: strike, ease: 'snapIn' }, // explosive lunge, peak speed at contact
       { t: A.strike + 0.045, pose: strike }, // contact hold (~3f)
       { t: A.recover, pose: recoverP, ease: 'easeOut' },
@@ -368,35 +380,40 @@ function parrySpec(m: HumanoidMeasure): ClipSpec {
   const A = HUMANOID_TUNE.attackParry;
   const b = basePose();
   const parry: Pose = mergePose(b, {
-    // sharp cross-body deflect: lead arm sweeps across, weight drops back
-    pelvis: { rot: [0.02, -0.14, 0.02], pos: [0, -0.03 * m.legLen, -0.07 * m.legLen] },
-    spine1: { rot: [-0.05, -0.2, -0.03] },
-    spine2: { rot: [-0.07, -0.24, -0.04] },
-    head: { rot: [0, 0.2, 0.02] }, // eyes stay downrange
-    upperArmL: { rot: [-0.85, 0.15, -0.35] }, // deflecting sweep across the body
-    forearmL: { rot: [-0.95, 0.3, 0] },
-    upperArmR: { rot: [0.15, 0.05, -0.2] },
-    forearmR: { rot: [-0.8, 0, 0] },
-    thighL: { rot: [-0.14, 0.05, 0.01] },
-    shinL: { rot: [0.22, 0, 0] },
-    thighR: { rot: [0.18, -0.05, -0.02] },
-    shinR: { rot: [0.34, 0, 0] },
+    // sharp cross-body deflect: lead arm SWEEPS high across, weight drops
+    // hard onto the back leg — a full-body flinch-and-catch, not a wrist tell
+    pelvis: { rot: [0.05, -0.24, 0.03], pos: [0, -0.1 * m.legLen, -0.14 * m.legLen] },
+    spine1: { rot: [-0.1, -0.34, -0.05] },
+    spine2: { rot: [-0.14, -0.38, -0.06] },
+    head: { rot: [0, 0.32, 0.03] }, // eyes stay downrange
+    clavL: { rot: [0, 0, 0.14] },
+    upperArmL: { rot: [-1.35, 0.2, -0.55] }, // deflecting sweep up across the body
+    forearmL: { rot: [-1.15, 0.35, 0] },
+    upperArmR: { rot: [0.45, 0.05, -0.35] },
+    forearmR: { rot: [-1.0, 0, 0] },
+    thighL: { rot: [-0.42, 0.06, 0.02] }, // front foot lifts off the deflect
+    shinL: { rot: [0.65, 0, 0] },
+    footL: { rot: [-0.2, 0, 0] },
+    thighR: { rot: [0.3, -0.06, -0.03] },
+    shinR: { rot: [0.5, 0, 0] },
   });
   const coil: Pose = mergePose(b, {
-    // gather behind the parry: right hand draws back for the riposte
-    pelvis: { rot: [0.02, 0.22, 0.02], pos: [0, -0.045 * m.legLen, -0.08 * m.legLen] },
-    spine1: { rot: [-0.04, 0.26, -0.02] },
-    spine2: { rot: [-0.06, 0.22, -0.02] },
-    head: { rot: [0.02, -0.24, 0] },
-    upperArmL: { rot: [-0.4, 0, -0.15] }, // lead hand keeps the line
-    forearmL: { rot: [-0.6, 0.2, 0] },
-    upperArmR: { rot: [0.42, 0.12, -0.32] }, // drawn to the ribs
-    forearmR: { rot: [-1.35, 0, 0] },
+    // gather behind the parry: torso winds hard, right hand drawn high back
+    pelvis: { rot: [0.05, 0.32, 0.03], pos: [0, -0.1 * m.legLen, -0.13 * m.legLen] },
+    spine1: { rot: [-0.08, 0.38, -0.03] },
+    spine2: { rot: [-0.11, 0.34, -0.03] },
+    head: { rot: [0.03, -0.36, 0] },
+    upperArmL: { rot: [-0.6, 0, -0.2] }, // lead hand keeps the line
+    forearmL: { rot: [-0.7, 0.25, 0] },
+    clavR: { rot: [0, 0, -0.12] },
+    upperArmR: { rot: [0.8, 0.15, -0.5] }, // drawn high behind the shoulder
+    forearmR: { rot: [-1.55, 0, 0] },
     prop: { rot: [2.35, 0, 0] },
-    thighL: { rot: [-0.22, 0.05, 0.01] },
-    shinL: { rot: [0.2, 0, 0] },
-    thighR: { rot: [0.14, -0.05, -0.02] },
-    shinR: { rot: [0.32, 0, 0] },
+    thighL: { rot: [-0.5, 0.06, 0.02] }, // front knee lifts for the riposte step
+    shinL: { rot: [0.8, 0, 0] },
+    footL: { rot: [-0.22, 0, 0] },
+    thighR: { rot: [0.24, -0.06, -0.03] },
+    shinR: { rot: [0.45, 0, 0] },
   });
   const strike: Pose = mergePose(b, {
     // riposte: compact straight thrust, shorter lunge than the soldier
@@ -537,15 +554,18 @@ function hitSpec(m: HumanoidMeasure): ClipSpec {
   const H = HUMANOID_TUNE.hit;
   const b = basePose();
   const recoil: Pose = mergePose(b, {
-    head: { rot: [-H.recoil * 1.2, 0.06, 0.04] },
-    neck: { rot: [-H.recoil * 0.7, 0.02, 0] },
-    spine2: { rot: [-H.recoil, -0.05, 0.03] },
-    spine1: { rot: [-H.recoil * 0.5, -0.03, 0.02] },
-    pelvis: { pos: [0, -0.015 * m.legLen, -0.04 * m.legLen] },
-    upperArmL: { rot: [-0.35, 0, 0.4] }, // arms jolt out
-    upperArmR: { rot: [-0.3, 0, -0.35] },
-    forearmL: { rot: [-0.5, 0, 0] },
-    forearmR: { rot: [-0.55, 0, 0] },
+    // torso CRUNCHES around the blow, head snaps, arms fling wide — must
+    // read during the knockback slide at the wide staging camera
+    head: { rot: [-H.recoil * 1.3, 0.08, 0.06] },
+    neck: { rot: [-H.recoil * 0.8, 0.02, 0] },
+    spine2: { rot: [-H.recoil, -0.07, 0.05] },
+    spine1: { rot: [-H.recoil * 0.55, -0.04, 0.03] },
+    pelvis: { rot: [0.06, 0.02, 0.02], pos: [0, -0.03 * m.legLen, -0.05 * m.legLen] },
+    upperArmL: { rot: [-0.6, 0, 0.65] }, // arms jolt out wide
+    upperArmR: { rot: [-0.5, 0, -0.6] },
+    forearmL: { rot: [-0.55, 0, 0] },
+    forearmR: { rot: [-0.6, 0, 0] },
+    prop: { rot: [0.5, 0, 0.3] }, // weapon knocked loose in the grip
   });
   const stagger: Pose = mergePose(b, {
     head: { rot: [-0.12, 0.1, 0.05] },

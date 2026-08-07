@@ -499,19 +499,27 @@ function buildElephantUnit(army: Army): BuiltUnit {
 
 function buildChariotUnit(army: Army): BuiltUnit {
   const mb = makeChariotBones();
+  // ponies ride tall and wide: heads/necks crane ABOVE the cab front rail
+  // (floorY + wallH ≈ 0.56) and barrels sit proud of the cab sides so the
+  // draft team breaks the car-box outline from front views — without them
+  // the head-on silhouette reads as a barrel between two wheels (a cannon)
   const ponyQ = {
-    bodyY: 0.3,
-    bodyLen: 0.34,
-    bodyR: 0.095,
-    legLen: 0.24,
-    trackW: 0.11,
-    neckLen: 0.13,
-    neckPitchDeg: 50,
+    bodyY: 0.45,
+    bodyLen: 0.32,
+    bodyR: 0.115,
+    legLen: 0.36,
+    trackW: 0.12,
+    // steeper, shorter necks: heads still crane ABOVE the cab rail for the
+    // front silhouette, but the team's noses stay inside this square —
+    // full-length necks at 60° reached ~0.86 forward and gored any piece
+    // standing on the square ahead (round-2 characters defect)
+    neckLen: 0.22,
+    neckPitchDeg: 68,
     headLen: 0.1,
-    tailLen: 0.14,
+    tailLen: 0.16,
   };
-  const ponyL = buildQuadrupedRig(ponyQ, { origin: new THREE.Vector3(0.17, 0, 0.34), namePrefix: 'pL_' });
-  const ponyR = buildQuadrupedRig(ponyQ, { origin: new THREE.Vector3(-0.17, 0, 0.34), namePrefix: 'pR_' });
+  const ponyL = buildQuadrupedRig(ponyQ, { origin: new THREE.Vector3(0.225, 0, 0.22), namePrefix: 'pL_' });
+  const ponyR = buildQuadrupedRig(ponyQ, { origin: new THREE.Vector3(-0.225, 0, 0.22), namePrefix: 'pR_' });
   const dp = defaultProportions(0.5, { headScale: 1.08, shoulderWidth: 0.17, stanceWidth: 0.1 });
   const driver = buildHumanoidRig(dp, {
     origin: new THREE.Vector3(0, CHARIOT.floorY + 0.005, CHARIOT.axleZ + 0.06),
@@ -558,9 +566,10 @@ function buildChariotUnit(army: Army): BuiltUnit {
     driver.bones.forearmL.rotation.set(-0.85, 0.15, 0);
     driver.bones.forearmR.rotation.set(-0.85, -0.15, 0);
     driver.bones.spine1.rotation.x = 0.05;
-    // pony head toss asymmetry
-    ponyL.bones.qHead.rotation.y = 0.12;
-    ponyR.bones.qHead.rotation.y = -0.07;
+    // pony head toss asymmetry — tossed OUTWARD so the raised heads crest
+    // the silhouette as two stalks flanking the canopy pole, not one blob
+    ponyL.bones.qHead.rotation.y = 0.28;
+    ponyR.bones.qHead.rotation.y = -0.22;
     ponyL.bones.tail1.rotation.z = 0.18;
     ponyR.bones.tail1.rotation.z = -0.14;
   };

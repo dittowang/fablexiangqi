@@ -215,6 +215,22 @@ export class AnimationDirector {
     this.postPass(id, e);
   }
 
+  /** harness probe: state + per-action time/weight/timescale */
+  debugActions(id: string): Record<string, unknown> | null {
+    const e = this.units.get(id);
+    if (!e) return null;
+    const actions: Record<string, unknown> = {};
+    for (const [name, a] of e.actions) {
+      actions[name] = {
+        time: +a.time.toFixed(3),
+        weight: +a.getEffectiveWeight().toFixed(3),
+        timeScale: a.getEffectiveTimeScale(),
+        running: a.isRunning(),
+      };
+    }
+    return { state: e.state, actions };
+  }
+
   onMarker(cb: (e: MarkerEvent) => void): () => void {
     this.markerSubs.add(cb);
     return () => this.markerSubs.delete(cb);

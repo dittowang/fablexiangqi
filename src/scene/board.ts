@@ -33,6 +33,7 @@ import {
 } from '../core/palette';
 import { visualRng } from '../core/rng';
 import { makeGongbiMaterial, makeFlatMaterial } from '../render/GongbiMaterial';
+import { drawGlyph as drawSealGlyph } from '../hud/sealGlyphs';
 import { FILES, RANKS, sqX, sqY } from '../core/types';
 
 // ---------------------------------------------------------------------------
@@ -215,9 +216,14 @@ void main() {
   // shadow bands shift hue toward indigo wash (花青), never just darker
   float shad = 1.0 - step(0.74, ndl);
   col = mix(col, col * vec3(0.86, 0.90, 1.05), shad * 0.55);
-  // endgame moonlight: dim + cool the silk (月白)
-  col *= 1.0 - uDim * 0.22;
-  col = mix(col, col * vec3(0.84, 0.91, 1.10), uCool * 0.6);
+  // endgame moonlight: HUE-SHIFT the silk toward azurite dusk (月白) — the
+  // warm ground slides to a still-saturated moonlit blue, never to neutral
+  // grey (a weak per-channel cool exactly cancelled the paper's warmth and
+  // left concrete; keep chroma, rotate hue)
+  // (multipliers are linear-space: the warm ground's blue channel is only
+  // half its red, so an equalizing tint reads neutral — rotate hard)
+  col *= 1.0 - uDim * 0.12;
+  col = mix(col, col * vec3(0.25, 0.45, 1.35), uCool * 0.9);
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -238,122 +244,70 @@ void main() {
 const WATER_FRAG = /* glsl */ `
 uniform float uTime;
 uniform float uCool;
+uniform float uDim;
 uniform vec3 uColEdge;   // azurite
 uniform vec3 uColMid;    // malachite deep
 uniform vec3 uColDeep;   // deep azurite
 uniform vec3 uColLine;   // pale line pigment
 varying vec2 vUv;
 
-float scaleLines(vec2 p) {
-  // staggered rows of concentric arcs — 水纹 curl lines
-  float row = floor(p.y);
-  float x = p.x + mod(row, 2.0) * 0.5;
-  vec2 c = vec2(fract(x) - 0.5, fract(p.y));
-  float r = length(vec2(c.x, c.y * 0.82));
-  float f = fract(r * 3.6 - 0.10);
-  float d = min(f, 1.0 - f);
-  float line = 1.0 - smoothstep(0.10, 0.20, d);
-  line *= 1.0 - smoothstep(0.50, 0.58, r); // stay inside the curl
-  return line;
-}
-
+// Seigaiha 青海波: staggered rows of overlapping fans. Each fragment
+// belongs to the FRONT-most fan covering it (rows nearer the viewer
+// occlude the row behind), so arcs tuck behind the row in front and no
+// flat spacer stripes ever appear. Row-parity alternates azurite /
+// malachite fans; three pale concentric 水纹 arcs ride inside each fan.
 void main() {
-  // flat hard bands across the channel width
-  float band = floor(clamp(vUv.y, 0.0, 0.999) * 5.0);
-  vec3 base = uColEdge;
-  if (band == 1.0 || band == 3.0) base = uColMid;
-  if (band == 2.0) base = uColDeep;
+  // fan lattice: q.x cells 1 apart, rows 1 apart; world aspect keeps the
+  // fans circular (channel is 7.8 x 0.8 world; dy/dx = 0.5 classic tile)
+  vec2 q = vec2(vUv.x * 27.0 + uTime * 0.10, vUv.y * 5.4 - 0.25);
+  float aspect = (7.8 / 27.0) / (0.8 / 5.4); // world dx per cell / dy per row
+  float R = 1.12; // fan radius in cell units
 
-  // two drifting line layers at slightly different scales/speeds
-  vec2 p1 = vec2(vUv.x * 10.0 - uTime * 0.32, vUv.y * 2.6);
-  vec2 p2 = vec2(vUv.x * 6.5 - uTime * 0.2 + 0.37, vUv.y * 1.8 + 0.5);
-  float l = max(scaleLines(p1), scaleLines(p2) * 0.7);
+  float rN = 0.0;      // normalized ring distance of the owning fan
+  float rowPar = 0.0;  // owning row parity (fan base colour)
+  float found = 0.0;
+  // front-most row wins: rows with larger index sit in front, their fans
+  // tucking the row behind them under their outer arc
+  for (int k = 2; k >= -2; k--) {
+    if (found > 0.5) continue;
+    float row = floor(q.y) + float(k);
+    float x = q.x + mod(row, 2.0) * 0.5;
+    vec2 d = vec2(fract(x) - 0.5, (q.y - row) / aspect);
+    float r = length(d);
+    if (r < R) {
+      rN = r / R;
+      rowPar = mod(row, 2.0);
+      found = 1.0;
+    }
+  }
 
-  vec3 col = mix(base, uColLine, l * 0.42);
-  col = mix(col, col * vec3(0.84, 0.90, 1.06), uCool * 0.55);
+  // fan base pigment: alternate rows azurite / malachite, deep core
+  vec3 base = mix(uColEdge, uColMid, rowPar);
+  base = mix(uColDeep, base, smoothstep(0.18, 0.42, rN));
+  // three concentric 水纹 arcs + a dark rim so each scale reads separately
+  float arcs = smoothstep(0.055, 0.02, abs(rN - 0.52))
+             + smoothstep(0.055, 0.02, abs(rN - 0.72))
+             + smoothstep(0.055, 0.02, abs(rN - 0.90));
+  float rim = smoothstep(0.965, 0.995, rN);
+  vec3 col = mix(base, uColLine, clamp(arcs, 0.0, 1.0) * 0.5);
+  col = mix(col, uColDeep, rim * 0.85);
+  col = mix(col, uColDeep, (1.0 - found) * 0.55); // sliver gaps read as depth
+
+  // endgame moonlight: stay in the same value ladder as the silk field —
+  // hue holds (azurite/malachite already cool), value dims with the board
+  col *= 1.0 - uDim * 0.30;
+  col = mix(col, col * vec3(0.86, 0.92, 1.10), uCool * 0.5);
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
 `;
 
 // ---------------------------------------------------------------------------
-// 楚河 / 漢界 glyphs — authored polyline stroke drawings (placeholder
-// quality; the HUD seal-glyph system replaces these at integration)
+// 楚河 / 漢界 slab faces — inscribed with the HUD seal-glyph library (the
+// same hand-authored stroke data every HUD character uses), gold over a
+// dark chiselled recess so the inscription reads at every camera
 // ---------------------------------------------------------------------------
-type Glyph = number[][];
-const G_CHU: Glyph = [
-  [0.26, 0.05, 0.26, 0.38],
-  [0.1, 0.15, 0.42, 0.15],
-  [0.18, 0.24, 0.12, 0.34],
-  [0.34, 0.24, 0.4, 0.34],
-  [0.7, 0.05, 0.7, 0.38],
-  [0.54, 0.15, 0.86, 0.15],
-  [0.62, 0.24, 0.56, 0.34],
-  [0.78, 0.24, 0.84, 0.34],
-  [0.22, 0.48, 0.74, 0.48],
-  [0.38, 0.48, 0.38, 0.7, 0.54, 0.67],
-  [0.6, 0.48, 0.6, 0.6],
-  [0.6, 0.6, 0.24, 0.95],
-  [0.6, 0.6, 0.92, 0.92],
-];
-const G_HE: Glyph = [
-  [0.14, 0.14, 0.22, 0.24],
-  [0.1, 0.42, 0.18, 0.52],
-  [0.08, 0.8, 0.2, 0.62],
-  [0.34, 0.14, 0.92, 0.14],
-  [0.4, 0.36, 0.68, 0.36, 0.68, 0.62, 0.4, 0.62, 0.4, 0.36],
-  [0.84, 0.14, 0.84, 0.82, 0.74, 0.92],
-];
-const G_HAN: Glyph = [
-  [0.14, 0.12, 0.22, 0.22],
-  [0.1, 0.4, 0.18, 0.5],
-  [0.08, 0.78, 0.2, 0.6],
-  [0.38, 0.14, 0.9, 0.14],
-  [0.5, 0.06, 0.5, 0.22],
-  [0.78, 0.06, 0.78, 0.22],
-  [0.42, 0.3, 0.86, 0.3, 0.86, 0.44, 0.42, 0.44, 0.42, 0.3],
-  [0.38, 0.54, 0.9, 0.54],
-  [0.64, 0.44, 0.64, 0.66],
-  [0.64, 0.66, 0.42, 0.94],
-  [0.64, 0.66, 0.9, 0.94],
-];
-const G_JIE: Glyph = [
-  [0.26, 0.08, 0.74, 0.08, 0.74, 0.44, 0.26, 0.44, 0.26, 0.08],
-  [0.5, 0.08, 0.5, 0.44],
-  [0.26, 0.26, 0.74, 0.26],
-  [0.5, 0.48, 0.24, 0.8],
-  [0.5, 0.48, 0.76, 0.76],
-  [0.38, 0.66, 0.38, 0.95],
-  [0.62, 0.64, 0.62, 0.95],
-];
-
-function drawGlyph(
-  g: CanvasRenderingContext2D,
-  glyph: Glyph,
-  ox: number,
-  oy: number,
-  s: number,
-  color: string,
-  shadow: string,
-): void {
-  g.lineCap = 'round';
-  g.lineJoin = 'round';
-  for (const pass of [0, 1]) {
-    g.strokeStyle = pass === 0 ? shadow : color;
-    g.lineWidth = pass === 0 ? s * 0.085 : s * 0.06;
-    const off = pass === 0 ? s * 0.012 : 0;
-    for (const stroke of glyph) {
-      g.beginPath();
-      g.moveTo(ox + stroke[0] * s + off, oy + stroke[1] * s + off);
-      for (let i = 2; i < stroke.length; i += 2) {
-        g.lineTo(ox + stroke[i] * s + off, oy + stroke[i + 1] * s + off);
-      }
-      g.stroke();
-    }
-  }
-}
-
-function makeSlabTexture(glyphs: [Glyph, Glyph]): THREE.CanvasTexture {
+function makeSlabTexture(text: string): THREE.CanvasTexture {
   const W = 512;
   const H = 256;
   const c = document.createElement('canvas');
@@ -381,9 +335,14 @@ function makeSlabTexture(glyphs: [Glyph, Glyph]): THREE.CanvasTexture {
   g.strokeStyle = 'rgba(158,146,124,0.5)';
   g.lineWidth = 3;
   g.strokeRect(16, 16, W - 32, H - 32);
-  // two gold glyphs side by side
-  drawGlyph(g, glyphs[0], 42, 34, 190, '#e3c55c', '#5c4416');
-  drawGlyph(g, glyphs[1], 280, 34, 190, '#e3c55c', '#5c4416');
+  // two seal glyphs side by side: chisel-shadow pass, then gold leaf
+  const size = 190;
+  const y0 = 34;
+  const xs = [42, 280];
+  for (let i = 0; i < text.length && i < 2; i++) {
+    drawSealGlyph(g, text[i], xs[i] + 3, y0 + 3, size, { color: '#493611', weight: 1.5, jitter: 0.5 });
+    drawSealGlyph(g, text[i], xs[i], y0, size, { color: '#e3c55c', weight: 1.15, jitter: 0.5 });
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -455,6 +414,7 @@ export class BoardObject {
   private waterUniforms = {
     uTime: { value: 0 },
     uCool: { value: 0 },
+    uDim: { value: 0 },
     uColEdge: { value: new THREE.Color(AZURITE) },
     uColMid: { value: new THREE.Color(MALACHITE_DEEP) },
     uColDeep: { value: new THREE.Color(AZURITE_DEEP) },
@@ -691,14 +651,16 @@ export class BoardObject {
     water.userData.silhouette = 'ground';
     this.root.add(water);
 
-    // 楚河 / 漢界 stone slabs
-    const slabDefs: Array<{ x: number; rot: number; glyphs: [Glyph, Glyph] }> = [
-      { x: -2.15, rot: 0.035, glyphs: [G_CHU, G_HE] },
-      { x: 2.15, rot: -0.025, glyphs: [G_HAN, G_JIE] },
+    // 楚河 / 漢界 stone slabs — centered between the soldier crossing files
+    // (world x ±3 sits between files 6/8 resp. 0/2) so a pawn advanced to
+    // the river bank never stands through the slab geometry
+    const slabDefs: Array<{ x: number; rot: number; text: string }> = [
+      { x: -3.0, rot: 0.035, text: '楚河' },
+      { x: 3.0, rot: -0.025, text: '漢界' },
     ];
     for (const def of slabDefs) {
       const grp = new THREE.Group();
-      const body = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.08, 0.66), stone);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.62), stone);
       body.position.y = -0.046;
       body.userData.silhouette = 'ground';
       grp.add(body);
@@ -707,13 +669,13 @@ export class BoardObject {
         vertexShader: MAP_VERT,
         fragmentShader: MAP_FRAG,
         uniforms: {
-          uMap: { value: makeSlabTexture(def.glyphs) },
+          uMap: { value: makeSlabTexture(def.text) },
           uLightDir: this.silkUniforms.uLightDir,
           uCool: this.silkUniforms.uCool,
           uDim: this.silkUniforms.uDim,
         },
       });
-      const top = new THREE.Mesh(new THREE.PlaneGeometry(1.31, 0.62).rotateX(-Math.PI / 2), topMat);
+      const top = new THREE.Mesh(new THREE.PlaneGeometry(1.16, 0.58).rotateX(-Math.PI / 2), topMat);
       top.position.y = -0.0045;
       top.userData.silhouette = 'ground';
       grp.add(top);
@@ -820,6 +782,7 @@ export class BoardObject {
     this.silkUniforms.uCool.value = cool01;
     this.silkUniforms.uDim.value = dim01;
     this.waterUniforms.uCool.value = cool01;
+    this.waterUniforms.uDim.value = dim01;
   }
 
   update(dt: number): void {

@@ -61,9 +61,12 @@ export const UNIT_SCALE: Record<UnitSizeKey, number> = {
 
 /** Movement speeds, world units / s */
 export const MOVE_SPEED: Record<UnitSizeKey, number> = {
-  soldier: 1.6,
-  advisor: 1.7,
-  general: 1.4,
+  // humanoid speeds are GAIT-EXACT (strideHz × strideLen of their walk
+  // params in game/UnitManager) so foot plants land on the plinth instead
+  // of overreaching into air — the round-2 motion critic's stride defect
+  soldier: 0.69,
+  advisor: 0.49,
+  general: 0.46,
   cannon: 1.2, // heavy timber drag
   horse: 3.2,
   elephant: 1.9,

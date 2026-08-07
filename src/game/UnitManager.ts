@@ -47,7 +47,7 @@ import {
 import { PigmentBurstSystem } from '../anim/particles';
 import { buildUnit, type BuiltUnit } from '../characters/units';
 import { attachOutlines } from '../render/outlines';
-import { MOVE_SPEED, boardToWorld } from '../core/config';
+import { BOARD, MOVE_SPEED, boardToWorld } from '../core/config';
 import { clock } from '../core/clock';
 import { bus } from '../core/events';
 import { fxHooks } from '../core/hooks';
@@ -68,11 +68,19 @@ import { CameraDirector } from './CameraDirector';
 const HUMANOID_TYPES = new Set([PieceType.Soldier, PieceType.Advisor, PieceType.General]);
 const QUAD_TYPES = new Set([PieceType.Horse, PieceType.Elephant]);
 
-const WALK_PARAMS: Partial<Record<PieceType, WalkParams>> = {
-  [PieceType.Soldier]: DEFAULT_WALK,
-  [PieceType.Advisor]: { strideHz: 1.72, strideLen: 0.22, bounce: 0.7 },
-  [PieceType.General]: { strideHz: 1.55, strideLen: 0.23, bounce: 0.8 },
+/** humanoid gait params — MOVE_SPEED entries are strideHz × strideLen of
+ *  these, so translation and cadence agree exactly (zero overreach/skate) */
+export const WALK_PARAMS: Partial<Record<PieceType, WalkParams>> = {
+  [PieceType.Soldier]: { strideHz: 2.3, strideLen: 0.3, bounce: 1 },
+  [PieceType.Advisor]: { strideHz: 1.9, strideLen: 0.26, bounce: 0.7 },
+  [PieceType.General]: { strideHz: 1.7, strideLen: 0.27, bounce: 0.8 },
 };
+
+/** natural walk speed of a humanoid type (world units / s) */
+export function gaitSpeed(type: PieceType): number {
+  const p = WALK_PARAMS[type] ?? DEFAULT_WALK;
+  return p.strideHz * p.strideLen;
+}
 
 /** per-unit attack vocabulary: soldier thrust / advisor parry / general cut */
 const ATTACK_STYLE: Partial<Record<PieceType, AttackStyle>> = {
@@ -153,6 +161,9 @@ export class UnitManager {
             this.frozen = false;
           },
           dump: () => this.debugDump(),
+          bones: (id: number, names: string[]) => this.debugBones(id, names),
+          anim: (id: number) => animationDirector.debugActions(String(id)),
+          chips: () => this.particles.probeChips(),
           animEnds: () => animEnds,
         };
       });
@@ -228,6 +239,22 @@ export class UnitManager {
     return out;
   }
 
+  /** harness probe: world positions of named bones on one unit */
+  private debugBones(id: number, names: string[]): Record<string, number[]> {
+    const u = this.units.get(id);
+    const out: Record<string, number[]> = {};
+    if (!u) return out;
+    u.built.root.updateMatrixWorld(true);
+    const v = new THREE.Vector3();
+    u.built.root.traverse((o) => {
+      if ((o as THREE.Bone).isBone && names.includes(o.name)) {
+        o.getWorldPosition(v);
+        out[o.name] = v.toArray().map((n) => +n.toFixed(3));
+      }
+    });
+    return out;
+  }
+
   private disposeManaged(id: number, u: ManagedUnit): void {
     animationDirector.unregisterUnit(String(id));
     this.root.remove(u.built.root);
@@ -280,7 +307,19 @@ export class UnitManager {
     } else if (QUAD_TYPES.has(p.type) && built.mount) {
       const M = built.mount;
       const qRootY = (M.qRoot.userData.rest as THREE.Vector3).y;
-      const m: QuadMeasure = {
+      // GAIT measure: true withers height / functional (hip→ground) leg
+      // length, measured above the plinth top (bone rests are in unit space
+      // with the rig origin at BOARD.baseHeight). The old qRoot-relative
+      // measure gave a NEGATIVE legLen, which fed asin() NaNs into every
+      // walk/canter leg track — legs rendered as garbage and the skinned
+      // body detached from its base during locomotion (crit blocker).
+      const gaitM: QuadMeasure = {
+        shoulderH: (M.qChest.userData.rest as THREE.Vector3).y - BOARD.baseHeight,
+        legLen: (M.legFL1.userData.rest as THREE.Vector3).y - BOARD.baseHeight,
+      };
+      // combat clips (attack/death) keep the measure their drop amplitudes
+      // were tuned and approved against — do not re-scale passed collapses
+      const combatM: QuadMeasure = {
         shoulderH: (M.qChest.userData.rest as THREE.Vector3).y - qRootY,
         legLen: (M.legFL1.userData.rest as THREE.Vector3).y - qRootY,
       };
@@ -290,11 +329,11 @@ export class UnitManager {
         animationDirector.registerUnit(idStr, {
           root: built.root,
           clips: {
-            idle: quadIdleClip('horse', m, clipRig),
-            walk: horseWalkClip(m, clipRig, HORSE_WALK),
-            canter: horseCanterClip(m, clipRig, HORSE_CANTER),
-            attack: horseAttackClip(m, clipRig, 'r_'),
-            death: horseDeathClip(m, clipRig, 'r_'),
+            idle: quadIdleClip('horse', gaitM, clipRig),
+            walk: horseWalkClip(gaitM, clipRig, HORSE_WALK),
+            canter: horseCanterClip(gaitM, clipRig, HORSE_CANTER),
+            attack: horseAttackClip(combatM, clipRig, 'r_'),
+            death: horseDeathClip(combatM, clipRig, 'r_'),
           },
           kind: 'horse',
         });
@@ -303,10 +342,10 @@ export class UnitManager {
         animationDirector.registerUnit(idStr, {
           root: built.root,
           clips: {
-            idle: quadIdleClip('elephant', m, clipRig),
-            walk: elephantWalkClip(m, clipRig, ELEPHANT_WALK),
-            attack: elephantAttackClip(m, clipRig, 'm_'),
-            death: elephantDeathClip(m, clipRig, 'm_'),
+            idle: quadIdleClip('elephant', gaitM, clipRig),
+            walk: elephantWalkClip(gaitM, clipRig, ELEPHANT_WALK),
+            attack: elephantAttackClip(combatM, clipRig, 'm_'),
+            death: elephantDeathClip(combatM, clipRig, 'm_'),
           },
           kind: 'elephant',
         });

@@ -189,19 +189,25 @@ export function addCloak(asm: UnitAssembler, rig: HumanoidRig, army: Army): void
   const { p, m } = rig;
   const R = p.shoulderWidth * 0.62;
   const topY = m.shoulderY + 0.01 * p.height;
-  const hemY = 0.06 * p.height;
-  // partial lathe wrapping the back (arc opens at +Z front)
+  const hemY = 0.03 * p.height;
+  // partial lathe wrapping the back (arc opens at +Z front). Hem flare and
+  // arc are kept inside the plinth/dais silhouette: the old wide low hem
+  // (R*1.78 over a 0.9-1.05π arc) pushed its open-arc corners out past the
+  // general's dais, where they floated in empty space as orphaned slivers
+  // from front cameras. Hem now drops nearly to the dais floor and the
+  // side corners are pulled in, so the drape reads grounded from every
+  // azimuth.
   const prof: [number, number][] = [
-    [R * 1.78, hemY],
-    [R * 1.72, hemY + 0.012 * p.height],
-    [R * 1.18, m.waistY],
+    [R * 1.45, hemY],
+    [R * 1.42, hemY + 0.012 * p.height],
+    [R * 1.12, m.waistY],
     [R * 0.98, m.chestY],
     [R * 0.84, topY],
     [R * 0.7, topY + 0.018 * p.height],
   ];
-  const arc = army.square ? Math.PI * 0.9 : Math.PI * 1.05;
+  const arc = army.square ? Math.PI * 0.78 : Math.PI * 0.82;
   const cloak = facetedLathe(prof, army.square ? 5 : 7, Math.PI - arc / 2, arc);
-  xf(cloak, { s: [1, 1, 0.9] });
+  xf(cloak, { s: [0.92, 1, 0.9] });
   xf(cloak, { p: [rig.origin.x, rig.origin.y, rig.origin.z] });
   asm.organic(army.clothAlt, cloak, rig.bones as unknown as Record<string, THREE.Bone>, {
     spine2: R * 0.7,

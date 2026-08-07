@@ -79,8 +79,11 @@ export const CHOREO_TUNE = {
    *  visible past the cab from the OTS framing */
   knockChariotSide: 0.55,
   knockS: 0.36,
-  /** victim collapse start after beat 3, seconds */
+  /** victim collapse start after beat 3, seconds (machines / quads) */
   deathDelayS: 0.14,
+  /** humanoid victims play their hit recoil through the knockback slide
+   *  first — the collapse waits so the struck-body reaction is visible */
+  deathDelayHumanS: 0.34,
   burstDelayS: 0.07,
   /** pigment chips: fewer, larger, harder than wave-1 (see PARTICLE_TUNE) */
   burstSmall: 30,
@@ -93,13 +96,21 @@ export const CHOREO_TUNE = {
   minCollapseS: 1.15,
   chariot: { contactLead: 0.58, accelS: 0.3 },
   treb: {
-    aimS: 0.28,
+    /** near-zero: the fire clip's own crew-haul windup IS the aim — the
+     *  machine must never stand motionless before the arm cranks */
+    aimS: 0.05,
     flightBaseS: 0.5,
     flightPerDistS: 0.055,
     apexBase: 0.42,
     apexPerDist: 0.2,
-    stoneR: 0.052,
-    travelDelayS: 0.35,
+    /** big enough to read on the 7-file arc at the wide OTS framing */
+    stoneR: 0.13,
+    travelDelayS: 0.25,
+    /** post-impact walk-on speed multiplier — the kill is over, don't make
+     *  the audience watch a 2.7 s crawl to the square */
+    travelSpeedMul: 1.9,
+    /** pigment-streak trail: one small chip every N seconds of flight */
+    trailEveryS: 0.03,
   },
   flash: { riseS: 0.022, peak: 0.5, color: 0xffe6b8 },
   /** footfall cadence seconds (humanoids by type), hoof/heavy by gait */
@@ -222,6 +233,9 @@ interface Stone {
   spin: THREE.Vector3;
   onLand: () => void;
   done: boolean;
+  /** pigment-streak trail emission accumulator + last position */
+  trailAcc: number;
+  prevPos: THREE.Vector3;
 }
 
 let stoneMat: THREE.Material | null = null;
@@ -620,7 +634,7 @@ export class CaptureSequence {
       }
       case 'travel': {
         this.tPhase += eff;
-        const dur = Math.max(0.4, this.totalDist / this.speed);
+        const dur = Math.max(0.4, this.totalDist / (this.speed * CHOREO_TUNE.treb.travelSpeedMul));
         const k = Math.min(1, this.tPhase / dur);
         const e = marchEase(k);
         this.u.built.root.position.copy(this.F).lerp(this.T, e);
@@ -733,8 +747,10 @@ export class CaptureSequence {
     root.position.x = this.vStart.x + this.knockDir.x * this.knockDist * kk;
     root.position.z = this.vStart.z + this.knockDir.z * this.knockDist * kk;
 
-    // collapse
-    if (!this.deathStarted && t >= CHOREO_TUNE.deathDelayS) {
+    // collapse — humanoids first play the hit recoil through the slide
+    const deathDelay =
+      this.v.animKind === 'humanoid' ? CHOREO_TUNE.deathDelayHumanS : CHOREO_TUNE.deathDelayS;
+    if (!this.deathStarted && t >= deathDelay) {
       this.deathStarted = true;
       const id = String(this.v.piece.id);
       if (
@@ -881,12 +897,28 @@ export class Choreographer {
     for (let i = this.stones.length - 1; i >= 0; i--) {
       const st = this.stones[i];
       if (!st.done) {
+        st.prevPos.copy(st.mesh.position);
         st.t += eff;
         const u = Math.min(1, st.t / st.dur);
         st.mesh.position.copy(st.from).lerp(st.to, u);
         st.mesh.position.y += st.apex * 4 * u * (1 - u);
         st.mesh.rotation.x += st.spin.x * eff;
         st.mesh.rotation.z += st.spin.z * eff;
+        // pigment-streak trail along the velocity — makes the arc read at
+        // the wide OTS framing (the stone alone is a handful of pixels)
+        st.trailAcc += eff;
+        if (st.trailAcc >= CHOREO_TUNE.treb.trailEveryS && st.t > 0.04) {
+          st.trailAcc = 0;
+          _v1.copy(st.prevPos).sub(st.mesh.position); // opposite of travel
+          if (_v1.lengthSq() > 1e-8) {
+            this.particles.burst(st.mesh.position, STONE_COLORS, {
+              count: 1,
+              dir: _v1.normalize(),
+              spread: 0.12,
+              speed: 0.22,
+            });
+          }
+        }
         if (u >= 1) {
           st.done = true;
           st.onLand();
@@ -964,6 +996,8 @@ export class Choreographer {
       spin: new THREE.Vector3(9, 0, 5.5),
       onLand,
       done: false,
+      trailAcc: 0,
+      prevPos: from.clone(),
     };
     this.stones.push(st);
     return st;

@@ -157,7 +157,11 @@ void main() {
   // toward the silk ground, never a screen-space filter on the lit bands.
   // -------------------------------------------------------------------------
   float darkMask = 1.0 - step(uThresholds.y, ndl); // bands 2 + 3
-  if (darkMask > 0.0 && uSilkStrength > 0.0) {
+  // weave fades out with camera distance: at the far ranks the per-cell
+  // grain minifies into shimmering speckle noise, so the ground reads as a
+  // clean wash there and the threads only surface at close range
+  float weaveFade = 1.0 - smoothstep(6.0, 12.0, length(cameraPosition - vWorldPos));
+  if (darkMask > 0.0 && uSilkStrength > 0.0 && weaveFade > 0.0) {
     vec2 suv = gl_FragCoord.xy * (1.0 / 6.0);
     // thin warp/weft thread RIDGES (not a checker): only the sine crests
     // read, as fine crosshatch lines of ground silk between wash pools
@@ -167,7 +171,7 @@ void main() {
     // deepest band shows slightly more ground than band 2 (more wash layers
     // have pooled there, thinning over the weave ridges)
     float bandBoost = 1.0 + 0.5 * (1.0 - step(uThresholds.z, ndl));
-    col = mix(col, uSilkColor, uSilkStrength * thread * bandBoost * darkMask);
+    col = mix(col, uSilkColor, uSilkStrength * thread * bandBoost * darkMask * weaveFade);
   }
 
   #ifdef USE_COLOR

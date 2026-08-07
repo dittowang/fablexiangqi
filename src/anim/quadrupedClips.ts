@@ -90,6 +90,15 @@ const TAU = Math.PI * 2;
 const frac = (x: number) => x - Math.floor(x);
 
 /**
+ * Stance swing amplitude from stride geometry. The asin argument is clamped
+ * to [0, cap] — a degenerate measure (zero/negative legLen) must degrade to
+ * a capped swing, never feed NaN into every leg track.
+ */
+function strideAmp(strideLen: number, stanceFrac: number, legLen: number, cap: number): number {
+  return Math.asin(Math.min(cap, Math.max(0, (strideLen * stanceFrac) / (2 * Math.max(0.05, legLen)))));
+}
+
+/**
  * One leg's joint rotations at local phase u (0 = touchdown).
  * Returns [upper, mid, lower] rot.x.
  */
@@ -151,7 +160,7 @@ export function horseWalkClip(m: QuadMeasure, rig: ClipRig, p: GaitParams = HORS
   const T = 1 / p.cadenceHz;
   // ground sweep during stance must equal body travel during stance:
   // 2·legLen·sin(amp) = strideLen · stanceFrac  (else hooves slip)
-  const amp = Math.asin(Math.min(0.8, (p.strideLen * Q.stanceFrac) / (2 * m.legLen)));
+  const amp = strideAmp(p.strideLen, Q.stanceFrac, m.legLen, 0.8);
   // touchdown phases — the 4-beat order
   const PH = { legBL: 0.0, legFL: 0.25, legBR: 0.5, legFR: 0.75 };
 
@@ -195,7 +204,7 @@ export function horseWalkClip(m: QuadMeasure, rig: ClipRig, p: GaitParams = HORS
 export function horseCanterClip(m: QuadMeasure, rig: ClipRig, p: GaitParams = HORSE_CANTER): THREE.AnimationClip {
   const Q = QUAD_TUNE.canter;
   const T = 1 / p.cadenceHz;
-  const amp = Math.asin(Math.min(0.9, (p.strideLen * Q.stanceFrac) / (2 * m.legLen)));
+  const amp = strideAmp(p.strideLen, Q.stanceFrac, m.legLen, 0.9);
   const PH = { legBL: 0.0, legBR: 0.2, legFL: 0.24, legFR: 0.44 };
   const suspStart = 0.44 + Q.stanceFrac; // after lead fore leaves
 
@@ -250,7 +259,7 @@ export function horseCanterClip(m: QuadMeasure, rig: ClipRig, p: GaitParams = HO
 export function elephantWalkClip(m: QuadMeasure, rig: ClipRig, p: GaitParams = ELEPHANT_WALK): THREE.AnimationClip {
   const Q = QUAD_TUNE.elephantWalk;
   const T = 1 / p.cadenceHz;
-  const amp = Math.asin(Math.min(0.6, (p.strideLen * Q.stanceFrac) / (2 * m.legLen)));
+  const amp = strideAmp(p.strideLen, Q.stanceFrac, m.legLen, 0.6);
   // lateral couplets: hind leads its same-side fore slightly
   const PH = { legBL: 0.0, legFL: 0.12, legBR: 0.5, legFR: 0.62 };
 
@@ -383,7 +392,9 @@ export const TREBUCHET_TUNE = {
   windupEnd: 0.3,
   strike: 0.62, // sling release
   recover: 1.05,
-  tensionDip: -0.09,
+  /** visible crank-back: the arm tip hauls DOWN against the counterweight
+   *  through the windup (was −0.09 — imperceptible at gameplay camera) */
+  tensionDip: -0.34,
   throwArc: 2.5, // arm rotation at release-through
 };
 
@@ -445,20 +456,22 @@ export function trebuchetFireUnitClip(rig: ClipRig, crewPx = 'c_'): THREE.Animat
   keys.push(
     { t: 0, pose: b },
     {
+      // crew hauls the pull ropes: deep squat, torso thrown back — the wait
+      // before release IS the anticipation, so it must move from frame one
       t: K.windupEnd + 0.06,
-      ease: 'easeInOut',
+      ease: 'easeOut',
       pose: {
-        [`${crewPx}spine1`]: { rot: [-0.46, 0, 0.04] },
-        [`${crewPx}head`]: { rot: [-0.05, 0, 0] },
-        [`${crewPx}pelvis`]: { pos: [0, -0.028, -0.05] },
-        [`${crewPx}upperArmL`]: { rot: [-0.5, 0, -0.42] },
-        [`${crewPx}upperArmR`]: { rot: [-0.5, 0, 0.42] },
-        [`${crewPx}forearmL`]: { rot: [-0.55, 0.2, 0] },
-        [`${crewPx}forearmR`]: { rot: [-0.55, -0.2, 0] },
-        [`${crewPx}thighL`]: { rot: [-0.3, 0.05, 0.02] },
-        [`${crewPx}thighR`]: { rot: [-0.3, -0.05, -0.02] },
-        [`${crewPx}shinL`]: { rot: [0.45, 0, 0] },
-        [`${crewPx}shinR`]: { rot: [0.45, 0, 0] },
+        [`${crewPx}spine1`]: { rot: [-0.62, 0, 0.05] },
+        [`${crewPx}head`]: { rot: [-0.02, 0, 0] },
+        [`${crewPx}pelvis`]: { pos: [0, -0.05, -0.08] },
+        [`${crewPx}upperArmL`]: { rot: [-0.4, 0, -0.5] },
+        [`${crewPx}upperArmR`]: { rot: [-0.4, 0, 0.5] },
+        [`${crewPx}forearmL`]: { rot: [-0.7, 0.2, 0] },
+        [`${crewPx}forearmR`]: { rot: [-0.7, -0.2, 0] },
+        [`${crewPx}thighL`]: { rot: [-0.55, 0.05, 0.02] },
+        [`${crewPx}thighR`]: { rot: [-0.55, -0.05, -0.02] },
+        [`${crewPx}shinL`]: { rot: [0.7, 0, 0] },
+        [`${crewPx}shinR`]: { rot: [0.7, 0, 0] },
       },
     },
     {

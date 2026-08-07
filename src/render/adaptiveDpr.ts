@@ -71,11 +71,16 @@ export class AdaptiveDpr {
       this.warmupLeft--;
       return; // page-load hitches must not poison the EMA
     }
+    // clamp lone hitches (dynamic imports, shader compiles, GC) so a single
+    // 100ms+ frame cannot push the EMA over budget by itself — with delta
+    // feeding the EMA idles at the vsync period, leaving only a few ms of
+    // margin. Sustained misses (~2× period) pass the clamp and still step.
+    const sample = Math.min(frameMs, this.budgetMs * 2.5);
     if (!this.primed) {
-      this.ema = frameMs;
+      this.ema = sample;
       this.primed = true;
     } else {
-      this.ema += 0.08 * (frameMs - this.ema);
+      this.ema += 0.08 * (sample - this.ema);
     }
     if (clock.t - this.lastStepT < this.cooldownS) return;
     if (this.ema > this.budgetMs && this.index < DPR_LADDER.length - 1) {

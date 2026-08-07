@@ -11,7 +11,7 @@ export default async function run({ fx, shot, page }) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await fx(`fx.setDifficulty('easy')`);
-  await fx(`fx.setPosition('rnbakabnr/9/1c2c2n1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/RNBAKAB1R w')`);
+  await fx(`fx.setPosition('rnbakab1r/9/1c2c2n1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C1N2/9/RNBAKAB1R w')`);
   await fx(`fx.setCamera({ azimuthDeg: 16, pitchDeg: 40, distance: 11, target: { x: 0, y: 0.2, z: 0 } })`);
   await fx('await fx.stepFrames(3)');
   let shots = 0;

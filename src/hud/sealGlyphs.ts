@@ -282,18 +282,21 @@ const RAW: Record<string, RawGlyph> = {
   馬: {
     w: 0.8,
     s: [
-      [26, 8, 26, 50],
-      [26, 10, 70, 10],
-      [26, 24, 70, 24],
-      [26, 37, 70, 37],
-      [70, 10, 70, 50],
-      [12, 50, 86, 50],
-      [86, 50, 86, 80, 76, 88, 70, 84],
-      // comb dots: spread wide and even so they stay separate at small sizes
-      [18, 60, 14, 77],
-      [36, 61, 34, 77],
-      [54, 61, 54, 77],
-      [70, 60, 75, 77],
+      // left spine poking above the mane bars — the telltale 馬 silhouette
+      // (a closed narrow ladder box + long tail dashes reads as 鳥)
+      [20, 2, 20, 50],
+      // three wide mane bars over the boxed body
+      [20, 14, 76, 14],
+      [20, 26, 76, 26],
+      [20, 38, 76, 38],
+      [76, 12, 76, 50],
+      // 横折钩 in one gesture: wide bar → right descender → left-up hook
+      [8, 50, 90, 50, 90, 80, 80, 89, 72, 84],
+      // 灬 — four short dots tucked high under the bar (not tail feathers)
+      [22, 62, 18, 72],
+      [39, 63, 37, 72],
+      [55, 63, 55, 72],
+      [70, 62, 75, 72],
     ],
   },
   車: [
@@ -368,19 +371,17 @@ const RAW: Record<string, RawGlyph> = {
     s: [
       [26, 8, 12, 30],
       [19, 26, 19, 88],
-      // 馬 compressed
-      [42, 8, 42, 48],
-      [42, 10, 74, 10],
-      [42, 23, 74, 23],
-      [42, 36, 74, 36],
-      [74, 10, 74, 48],
-      [32, 48, 90, 48],
-      [90, 48, 90, 78, 81, 87, 75, 83],
-      // comb dots opened up to match 馬
-      [36, 59, 32, 75],
-      [50, 60, 48, 75],
-      [63, 60, 63, 75],
-      [76, 59, 80, 75],
+      // 馬 compressed — same structure as the standalone glyph
+      [40, 4, 40, 50],
+      [40, 16, 82, 16],
+      [40, 28, 82, 28],
+      [40, 40, 82, 40],
+      [82, 16, 82, 50],
+      [32, 50, 92, 50, 92, 80, 83, 88, 76, 84],
+      [44, 61, 40, 71],
+      [57, 62, 55, 71],
+      [69, 62, 69, 71],
+      [80, 61, 85, 71],
     ],
   },
   俥: {
@@ -413,12 +414,14 @@ const RAW: Record<string, RawGlyph> = {
       [55, 18, 90, 18],
       [69, 24, 61, 35],
       [75, 24, 83, 35],
-      // 疋 — vertical+tick foot, short steep 撇, long flat 捺 (must NOT read 大)
-      [28, 52, 66, 52],
-      [38, 52, 38, 78],
-      [38, 73, 52, 65],
-      [58, 54, 52, 64, 44, 72],
-      [42, 78, 60, 83, 92, 85],
+      // 疋 — 横, 竖 with up-tick foot, then the 撇/捺 pair crossing like 人
+      // (捺 launches from the 撇's midpoint, NOT from the baseline, so the
+      // foot can never read as the flaring dots of 火)
+      [30, 50, 68, 50],
+      [38, 50, 38, 84],
+      [38, 84, 50, 79],
+      [61, 52, 54, 63, 45, 72],
+      [53, 64, 68, 75, 91, 83],
     ],
   },
   河: [
@@ -438,19 +441,21 @@ const RAW: Record<string, RawGlyph> = {
       [16, 12, 24, 24],
       [10, 38, 18, 50],
       [8, 70, 24, 54],
-      // 𦰩
-      [52, 4, 52, 20],
-      [74, 4, 74, 20],
-      [42, 12, 86, 12],
-      [46, 26, 80, 26],
-      [46, 26, 46, 38],
-      [80, 26, 80, 38],
-      [46, 38, 80, 38],
-      [63, 38, 63, 66],
-      [44, 50, 82, 50],
-      [40, 64, 88, 64],
-      [61, 66, 46, 88],
-      [65, 66, 82, 88],
+      // 𦰩 — 廿, then a SHORT flat 口 (no middle bar: must not read 日),
+      // then 二 with the centre vertical piercing both bars, then 人 legs
+      // splitting BELOW the second bar (never a 大 fused into the box → 莫)
+      [52, 4, 52, 18],
+      [74, 4, 74, 18],
+      [42, 11, 86, 11],
+      [48, 22, 78, 22],
+      [48, 22, 48, 34],
+      [78, 22, 78, 34],
+      [48, 34, 78, 34],
+      [63, 34, 63, 68],
+      [44, 47, 82, 47],
+      [38, 60, 90, 60],
+      [61, 68, 45, 89],
+      [66, 68, 83, 89],
     ],
   },
   汉: [
@@ -531,9 +536,11 @@ const RAW: Record<string, RawGlyph> = {
 
   // ----- annotations 妙 缓 失 -----
   妙: [
-    [32, 12, 22, 44, 40, 82],
-    [46, 14, 38, 48, 12, 84],
-    [6, 50, 54, 50],
+    // 女 — 撇点 folding into the open loop, a crossing 撇, level 横
+    // (strokes must cross, not flank a spine, or it reads as 火 → 炒)
+    [30, 12, 14, 46, 34, 80],
+    [44, 18, 33, 50, 10, 82],
+    [4, 42, 48, 42],
     // 少
     [72, 8, 72, 46],
     [58, 22, 62, 36],
@@ -566,6 +573,20 @@ const RAW: Record<string, RawGlyph> = {
     [52, 8, 47, 46, 36, 68, 18, 88],
     [52, 50, 68, 68, 88, 88],
   ],
+  // 佳 (review "best line" label seal) = 亻 + 圭
+  佳: {
+    w: 0.85,
+    s: [
+      [26, 8, 12, 30],
+      [19, 26, 19, 88],
+      // 圭 — twin 土 on a shared spine
+      [66, 6, 66, 88],
+      [44, 22, 88, 22],
+      [38, 46, 92, 46],
+      [48, 66, 84, 66],
+      [36, 88, 94, 88],
+    ],
+  },
 
   // ----- actions 悔 棋 提 示 新 局 复 盘 音 跳 过 -----
   悔: {

@@ -39,13 +39,27 @@ uniform vec3 uWarm;     // horizon wash
 uniform float uDim;
 uniform float uCool;
 varying vec3 vDir;
+
+// banded wash with FEATHERED edges: still reads as flat layered washes,
+// but the band boundaries blur like wet 罩染 edges instead of printing
+// hard arcs across the horizon where the dome curves through a band
+float softBand(float e, float t) {
+  return smoothstep(e - 0.055, e + 0.055, t);
+}
+
 void main() {
   float t = clamp(vDir.y * 1.7 + 0.06, 0.0, 1.0);
-  float q = floor(t * 6.0) / 5.0;           // hard flat bands, not smooth
-  vec3 col = mix(uBottom, uTop, clamp(q, 0.0, 1.0));
-  // warm vignette toward the horizon (two banded warm washes)
-  col = mix(mix(uWarm, col, 0.45), col, step(1.0 / 6.0, t));
-  col = mix(mix(uWarm, col, 0.78), col, step(2.0 / 6.0, t));
+  // six wash layers, soft-edged quantization
+  float q = 0.0;
+  q += softBand(1.0 / 6.0, t);
+  q += softBand(2.0 / 6.0, t);
+  q += softBand(3.0 / 6.0, t);
+  q += softBand(4.0 / 6.0, t);
+  q += softBand(5.0 / 6.0, t);
+  vec3 col = mix(uBottom, uTop, q / 5.0);
+  // warm vignette toward the horizon (two feathered warm washes)
+  col = mix(mix(uWarm, col, 0.45), col, softBand(1.0 / 6.0, t));
+  col = mix(mix(uWarm, col, 0.78), col, softBand(2.0 / 6.0, t));
   col *= 1.0 - uDim * 0.30;
   col = mix(col, col * vec3(0.82, 0.88, 1.04), uCool * 0.55);
   gl_FragColor = vec4(col, 1.0);
@@ -265,14 +279,20 @@ export class Backdrop {
     this.root.add(floor);
     this.moodUniforms.push(floorUniforms);
 
-    // receding ridgelines (arc bent around the back of the scene, -Z)
+    // receding ridgelines (arc bent around the back of the scene, -Z).
+    // Radii/heights are tuned to the shipped camera presets: with pitches
+    // 26°-50° the frame band above the board only sees world heights below
+    // ~y 2 at these distances, so the ranges sit CLOSE and LOW — far ridge
+    // crests ~1.9, near foothills ~1.1 — which puts actual peak profiles
+    // (not just flank bands) inside the low/OTS frusta, and mountain
+    // pigment (not void) into the default camera's top corners.
     const ridgeDefs = [
-      { profile: PROFILES[0], radius: 52, height: 13, low: V3(0xc4c4ab), high: V3(AZURITE_PALE) },
-      { profile: PROFILES[1], radius: 40, height: 9, low: V3(0xa8b3a4), high: V3(AZURITE) },
+      { profile: PROFILES[0], radius: 26, height: 3.0, low: V3(0xc4c4ab), high: V3(AZURITE_PALE) },
+      { profile: PROFILES[1], radius: 19.5, height: 2.6, low: V3(0xa8b3a4), high: V3(AZURITE) },
       {
         profile: PROFILES[2],
-        radius: 29,
-        height: 5,
+        radius: 14,
+        height: 2.2,
         low: V3(0x8a9c8e),
         high: new THREE.Color(AZURITE_DEEP).lerp(V3(0x27523f), 0.35),
       },
@@ -299,10 +319,11 @@ export class Backdrop {
       this.moodUniforms.push(uniforms);
     }
 
-    // drifting mist bands between the ridges
+    // drifting mist bands between the ridges (seated at the new ridge
+    // waists so the veils actually cross the visible band above the board)
     const mistDefs = [
-      { radius: 34, y: 1.6, h: 3.4 },
-      { radius: 46, y: 2.6, h: 4.6 },
+      { radius: 16.6, y: 0.1, h: 1.7 },
+      { radius: 22.5, y: 0.5, h: 2.2 },
     ];
     for (const def of mistDefs) {
       const uniforms = {
