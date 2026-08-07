@@ -94,10 +94,10 @@ export const CAMERA = {
   /** default orbit */
   defaultPitchDeg: 50,
   defaultDistance: 13.2,
-  minDistance: 4,
-  maxDistance: 22,
-  minPitchDeg: 18,
-  maxPitchDeg: 80,
+  minDistance: 2.6,
+  maxDistance: 24,
+  minPitchDeg: 9,
+  maxPitchDeg: 86,
   /** endgame drops low */
   endgamePitchDeg: 30,
   /** spring-damper stiffness/damping for orbit smoothing */

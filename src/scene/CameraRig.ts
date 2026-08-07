@@ -284,10 +284,10 @@ export class CameraRig {
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
-      // right-drag or shift-drag orbits; plain drag reserved for picking
-      if ((e.buttons & 2) !== 0 || e.shiftKey || (e.buttons & 4) !== 0) {
-        this.orbit(-dx * 0.005, dy * 0.004);
-      }
+      // ANY drag orbits — piece selection is a click (≤6px travel, handled
+      // in main's pointerup), so plain left-drag is free for the camera.
+      // Requiring right/shift-drag made the camera feel locked in playtest.
+      this.orbit(-dx * 0.005, dy * 0.004);
     });
     el.addEventListener('pointerup', () => (dragging = false));
     el.addEventListener('wheel', (e) => {
