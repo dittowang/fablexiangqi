@@ -13,7 +13,18 @@ import { BOARD, RENDER } from './core/config';
 import { bus } from './core/events';
 import { fxHooks, type MountContext } from './core/hooks';
 import { parseFen, START_FEN } from './core/notation';
-import { FILES, RANKS, RED, sq, sqX, sqY, type Difficulty, type Side } from './core/types';
+import {
+  FILES,
+  RANKS,
+  RED,
+  sq,
+  sqX,
+  sqY,
+  unitKind,
+  type Difficulty,
+  type PieceType,
+  type Side,
+} from './core/types';
 import type { FxApi } from './core/testApi';
 import { setGongbiTime } from './render/GongbiMaterial';
 import { makeFlatMaterial } from './render/GongbiMaterial';
@@ -27,7 +38,9 @@ import { Backdrop } from './scene/backdrop';
 import { LightRig } from './scene/environment';
 import { UnitManager } from './game/UnitManager';
 import { GameController } from './game/GameController';
+import { ShowcaseStage } from './game/showcase';
 import { Hud, type HudAction } from './hud/Hud';
+import { diagramKeys, diagramProbe } from './hud/codex';
 import { AudioEngine, probeCue } from './audio/AudioEngine';
 import { Underscore } from './audio/underscore';
 import { wireAudio } from './audio/wiring';
@@ -76,6 +89,9 @@ const lightRig = new LightRig({ backdrop, board });
 const units = new UnitManager();
 world.add(units.root);
 const controller = new GameController(units);
+// codex 3D showcase — hides `world` and mounts one unit while the 图鉴
+// screen is open (input routed to it from the pointer handlers below)
+const showcase = new ShowcaseStage(scene, world);
 
 bus.on('game:phase', ({ phase }) => lightRig.setPhase(phase, clock.deterministic));
 
@@ -173,7 +189,58 @@ function squareAt(clientX: number, clientY: number): number | null {
   return sq(x, y);
 }
 
+/** current codex selection as a buildable unit design */
+function codexKind(): ReturnType<typeof unitKind> {
+  return unitKind(hud!.state.codexArmy, hud!.state.codexTab);
+}
+
+/** true while a full-screen overlay (codex/rules) owns the pointer */
+function overlayOpen(): boolean {
+  const s = hud?.state.screen;
+  return s === 'codex' || s === 'rules';
+}
+
 function handleHudAction(action: HudAction): void {
+  // codex piece tabs (codex-tab-0 .. codex-tab-6)
+  if (action.startsWith('codex-tab-')) {
+    hud?.setCodexTab(Number(action.slice('codex-tab-'.length)) as PieceType);
+    showcase.show(codexKind());
+    return;
+  }
+  switch (action) {
+    case 'codex-open':
+      hud?.openCodex('menu');
+      showcase.enter(codexKind());
+      return;
+    case 'codex-open-play':
+      hud?.openCodex('play');
+      showcase.enter(codexKind());
+      return;
+    case 'codex-exit':
+      showcase.exit();
+      hud?.closeOverlay();
+      return;
+    case 'codex-army-han':
+      hud?.setCodexArmy(RED);
+      showcase.show(codexKind());
+      return;
+    case 'codex-army-chu':
+      hud?.setCodexArmy(1 as Side);
+      showcase.show(codexKind());
+      return;
+    case 'rules-open':
+      hud?.openRules(hud.state.screen === 'play' ? 'play' : 'menu');
+      return;
+    case 'rules-exit':
+      hud?.closeOverlay();
+      return;
+    case 'rules-prev':
+      hud?.rulesStep(-1);
+      return;
+    case 'rules-next':
+      hud?.rulesStep(1);
+      return;
+  }
   switch (action) {
     case 'takeback':
       bus.emit('ui:takeback', {});
@@ -259,6 +326,13 @@ let downY = 0;
 renderer.domElement.addEventListener('pointermove', (e) => {
   hud?.pointerMove(e.clientX, e.clientY);
   const overHud = hud?.hitTest(e.clientX, e.clientY) ?? null;
+  if (overlayOpen()) {
+    // codex/rules own the pointer: board hover is paused; codex drags spin
+    // the showcased unit (the camera rig is locked by the showcase)
+    showcase.dragMove(e.clientX);
+    renderer.domElement.style.cursor = overHud ? 'pointer' : 'default';
+    return;
+  }
   const square = overHud ? null : squareAt(e.clientX, e.clientY);
   controller.hoverSquare(square);
   const piece = square !== null ? controller.pieceAt(sqX(square), sqY(square)) : null;
@@ -274,17 +348,28 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   downX = e.clientX;
   downY = e.clientY;
   hud?.pointerDown(e.clientX, e.clientY);
+  // free-space drags on the codex screen rotate the showcased unit
+  if (hud?.state.screen === 'codex' && hud.hitTest(e.clientX, e.clientY) === null) {
+    showcase.beginDrag(e.clientX);
+  }
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
+  showcase.endDrag();
   const action = hud?.pointerUp(e.clientX, e.clientY) ?? null;
   if (action) {
     handleHudAction(action);
     return;
   }
+  if (overlayOpen()) return; // board input is paused under the overlays
   if (e.button !== 0) return;
   if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return; // drag, not click
   const square = squareAt(e.clientX, e.clientY);
   if (square !== null) controller.clickSquare(square);
+});
+// codex zoom — the camera rig's own wheel handler is a no-op while the
+// showcase holds the rig lock, so this listener owns the wheel there
+renderer.domElement.addEventListener('wheel', (e) => {
+  if (hud?.state.screen === 'codex') showcase.wheel(e.deltaY, e.deltaMode);
 });
 
 // ---------------------------------------------------------------------------
@@ -546,8 +631,23 @@ fx.debug.hud = {
           screen: hud.state.screen,
           moves: hud.state.moves.map((m) => m.label),
           result: hud.state.result,
+          codexTab: hud.state.codexTab,
+          codexArmy: hud.state.codexArmy,
+          rulesPage: hud.state.rulesPage,
         }
       : null,
+  // harness drivers for flows that normally require pointer input
+  menu: () => hud?.showMenu(controller.hasSave()),
+  act: (action: string) => hud && handleHudAction(action as HudAction),
+  hitTest: (x: number, y: number) => hud?.hitTest(x, y) ?? null,
+  buttons: () => hud?.buttonRects() ?? [],
+};
+
+// codex probes: showcase pose + engine-derived diagram verification
+fx.debug.codex = {
+  showcase: () => showcase.probe(),
+  diagram: (key: string) => diagramProbe(key),
+  diagramKeys: () => diagramKeys(),
 };
 
 // harness hooks for controller flows that normally require pointer input

@@ -55,6 +55,7 @@ const USED_VOCAB =
   '争霸' + // menu title 《楚汉争霸》
   '勝敗和妙缓失佳' +
   '悔棋提示复盘新局音跳过' +
+  '图鉴规' + // codex 图鉴 / rules 棋规 seals + 棋子图鉴 title
   '初高死毙困长投子' +
   '将帅马车进后胜败'; // simplified aliases used via move labels/UI
 

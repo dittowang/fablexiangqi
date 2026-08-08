@@ -50,6 +50,9 @@ import {
 } from '../core/palette';
 import { drawGlyph, drawTextH } from './sealGlyphs';
 import { KIT, css, deckledPath, inkArrow, inkStroke, sealStamp, silkPanel, type Rect } from './paintKit';
+import { CodexRenderer, type CodexEnv } from './codex';
+import { RULES_PAGES, czh } from './codexContent';
+import { PieceType } from '../core/types';
 
 export type HudAction =
   | 'takeback'
@@ -66,9 +69,26 @@ export type HudAction =
   | 'end-new'
   | 'review-prev'
   | 'review-next'
-  | 'review-exit';
+  | 'review-exit'
+  // codex (图鉴) + rules primer (棋规) — see codex.ts / codexContent.ts
+  | 'codex-open'
+  | 'codex-open-play'
+  | 'codex-exit'
+  | 'codex-army-han'
+  | 'codex-army-chu'
+  | 'codex-tab-0'
+  | 'codex-tab-1'
+  | 'codex-tab-2'
+  | 'codex-tab-3'
+  | 'codex-tab-4'
+  | 'codex-tab-5'
+  | 'codex-tab-6'
+  | 'rules-open'
+  | 'rules-exit'
+  | 'rules-prev'
+  | 'rules-next';
 
-type HudScreen = 'menu' | 'play' | 'end' | 'review';
+type HudScreen = 'menu' | 'play' | 'end' | 'review' | 'codex' | 'rules';
 
 interface HudStateSnapshot {
   screen: HudScreen;
@@ -87,6 +107,11 @@ interface HudStateSnapshot {
   reviewRecord: RecordedMove | null;
   soundOn: boolean;
   hintFlash: number;
+  /** codex screen: selected piece type tab + shown army variant */
+  codexTab: PieceType;
+  codexArmy: Side;
+  /** rules primer page cursor */
+  rulesPage: number;
 }
 
 const DIFF_CHAR: Record<Difficulty, string> = { easy: '初', medium: '中', hard: '高' };
@@ -115,6 +140,12 @@ export class Hud {
   private endFade = 1;
   /** remaining seconds of the 将 check announcement stamp */
   private checkAnnounce = 0;
+  /** codex/rules renderer (diagram + copy caches live inside) */
+  private codex = new CodexRenderer();
+  /** where the codex/rules overlay returns to on exit */
+  private overlayReturn: 'menu' | 'play' = 'menu';
+  /** a game:end arrived while the codex/rules overlay was open */
+  private endPending = false;
 
   readonly state: HudStateSnapshot = {
     screen: 'play',
@@ -133,6 +164,9 @@ export class Hud {
     reviewRecord: null,
     soundOn: true,
     hintFlash: 0,
+    codexTab: PieceType.General,
+    codexArmy: RED,
+    rulesPage: 0,
   };
 
   constructor(canvas: HTMLCanvasElement) {
@@ -252,8 +286,61 @@ export class Hud {
    */
   showEnd(): void {
     if (!this.state.result || this.state.screen === 'end') return;
+    // never yank the player out of the codex/rules overlay mid-read — the
+    // result card lands the moment the overlay closes
+    if (this.state.screen === 'codex' || this.state.screen === 'rules') {
+      this.endPending = true;
+      return;
+    }
     this.state.screen = 'end';
     this.endFade = 0;
+  }
+
+  // -- codex (图鉴) + rules primer (棋规) overlays ---------------------------
+
+  /** open the piece codex; `from` decides where exit returns */
+  openCodex(from: 'menu' | 'play'): void {
+    this.overlayReturn = from;
+    this.state.screen = 'codex';
+  }
+
+  /** open the rules primer (menu entry) */
+  openRules(from: 'menu' | 'play'): void {
+    this.overlayReturn = from;
+    this.state.rulesPage = 0;
+    this.state.screen = 'rules';
+  }
+
+  /** leave codex/rules, returning to the opening screen (or a held end card) */
+  closeOverlay(): void {
+    if (this.state.screen !== 'codex' && this.state.screen !== 'rules') return;
+    if (this.endPending && this.state.result) {
+      this.endPending = false;
+      this.state.screen = 'end';
+      this.endFade = 0;
+      return;
+    }
+    this.state.screen = this.overlayReturn === 'menu' ? 'menu' : 'play';
+  }
+
+  setCodexTab(tab: PieceType): void {
+    this.state.codexTab = tab;
+  }
+
+  setCodexArmy(side: Side): void {
+    this.state.codexArmy = side;
+  }
+
+  rulesStep(dir: -1 | 1): void {
+    this.state.rulesPage = Math.max(
+      0,
+      Math.min(RULES_PAGES.length - 1, this.state.rulesPage + dir),
+    );
+  }
+
+  /** harness access to the live button rects (synthetic pointer targeting) */
+  buttonRects(): { id: HudAction; r: Rect }[] {
+    return this.buttons.map((b) => ({ id: b.id, r: { ...b.r } }));
   }
 
   /** best-line row for the review strip; labels are colored by mover side */
@@ -336,10 +423,25 @@ export class Hud {
         this.renderPlayChrome(W, H, u, false);
         this.renderReviewStrip(W, H, u);
         break;
+      case 'codex':
+        this.codex.renderCodex(this.ctx, W, H, u, s.codexTab, s.codexArmy, this.codexEnv());
+        break;
+      case 'rules':
+        this.codex.renderRules(this.ctx, W, H, u, s.rulesPage, this.codexEnv());
+        break;
       default:
         this.renderPlayChrome(W, H, u, true);
         break;
     }
+  }
+
+  private codexEnv(): CodexEnv {
+    return {
+      hover: this.hover,
+      pressed: this.pressed,
+      dpr: this.dpr,
+      addButton: (id, r) => this.buttons.push({ id: id as HudAction, r }),
+    };
   }
 
   // -- play chrome ---------------------------------------------------------
@@ -728,6 +830,7 @@ export class Hud {
       { id: 'takeback', chars: '悔棋' },
       { id: 'hint', chars: '提示' },
       { id: 'review', chars: '复盘' },
+      { id: 'codex-open-play', chars: czh('codex.button') },
       { id: 'newgame', chars: '新局' },
       { id: 'sound', chars: '音' },
     ];
@@ -893,6 +996,32 @@ export class Hud {
         alpha: 0.95,
       });
       this.buttons.push({ id: 'menu-resume', r });
+    }
+
+    // codex + rules primer entries beneath the difficulty row
+    {
+      const cs = 46 * u;
+      const cw = cs * (0.52 * 2 + 0.42);
+      const cgap = 30 * u;
+      const cy = sy + ss + 42 * u + (this.state.hasSave ? 52 * u + 26 * u : 0);
+      let cx = (W - cw * 2 - cgap) / 2;
+      const entries: { id: HudAction; labelKey: string }[] = [
+        { id: 'codex-open', labelKey: 'codex.button' },
+        { id: 'rules-open', labelKey: 'rules.button' },
+      ];
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        const r = sealStamp(this.ctx, czh(e.labelKey), cx, cy, cs, {
+          seed: 145 + i,
+          mode: 'yang',
+          lift: this.hover === e.id && this.pressed !== e.id,
+          pressed: this.pressed === e.id,
+          glow: this.hover === e.id ? 0.6 : 0,
+          alpha: 0.94,
+        });
+        this.buttons.push({ id: e.id, r });
+        cx += cw + cgap;
+      }
     }
   }
 
