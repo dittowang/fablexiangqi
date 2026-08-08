@@ -66,6 +66,8 @@ export interface EventMap {
   'ui:reviewStep': { dir: -1 | 1 };
   'ui:exitReview': Record<string, never>;
   'ui:sound': { on: boolean };
+  /** language switched (core/i18n setLang); HUD repaints + flushes caches */
+  'ui:lang': { lang: 'zh' | 'en' };
 
   /** Choreography → audio sync (emitted by anim/choreography, consumed by audio) */
   'unit:footfall': { pieceId: number; kind: 'foot' | 'hoof' | 'heavy' | 'wheel' };
