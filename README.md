@@ -48,6 +48,12 @@ adaptive pixel-ratio keeps frame time under budget elsewhere).
 - **Review** — after any game ends, step through the match; the engine
   annotates each move (妙 strong / 缓 inaccuracy / 失 blunder) and paints its
   preferred line as brush-stroke arrows.
+- **Language** — an EN/中 seal (bottom-left of the menu, and in the left
+  rail during play) switches the whole interface between Chinese and
+  English; the choice persists across sessions. In English the move record
+  and review lines use WXF notation (`C2=5`, `H8+7`, `+R-2`), and the codex
+  and rules primer are fully translated. The river slabs 楚河/漢界 and the
+  army banners are world-art, not UI — they stay Chinese in both languages.
 - A match persists to `localStorage` on every move — refresh and resume.
 
 ## Rules

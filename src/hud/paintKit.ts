@@ -47,6 +47,107 @@ export interface Rect {
   h: number;
 }
 
+// ---------------------------------------------------------------------------
+// latin text (English UI) — system serif in the ink palette. The zero-asset
+// law forbids font FILES, not the platform's own text facility; every latin
+// string the EN interface shows passes through here so size/stack/tracking
+// stay consistent across surfaces.
+// ---------------------------------------------------------------------------
+
+/** system serif stack for EN interface text */
+export const LATIN_STACK = 'Georgia,"Times New Roman",serif';
+
+export function latinFont(size: number, weight = 400, italic = false): string {
+  return `${italic ? 'italic ' : ''}${weight} ${size.toFixed(1)}px ${LATIN_STACK}`;
+}
+
+/** true when a label should render through the latin path, not seal glyphs */
+export function isLatinLabel(text: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return /^[\x20-\x7e–—‘’“”·…!-~]*$/.test(text) && /[A-Za-z]/.test(text);
+}
+
+export interface LatinTextOptions {
+  color?: string;
+  weight?: number;
+  italic?: boolean;
+  align?: CanvasTextAlign;
+  baseline?: CanvasTextBaseline;
+  /** extra letterspacing in px (small caps headings) */
+  tracking?: number;
+  /** soft glow color behind the glyphs — keeps text readable over the 3D
+   *  frame (e.g. the Check! word landing on dark armor) */
+  halo?: string;
+}
+
+/**
+ * Paint one line of latin serif text. Returns the painted width.
+ * `y` is the TOP of the em box when baseline is left at the default 'top'.
+ */
+export function latinText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  size: number,
+  o: LatinTextOptions = {},
+): number {
+  ctx.save();
+  ctx.font = latinFont(size, o.weight ?? 400, o.italic ?? false);
+  ctx.fillStyle = o.color ?? KIT.ink;
+  ctx.textAlign = o.align ?? 'left';
+  ctx.textBaseline = o.baseline ?? 'top';
+  if (o.halo) {
+    ctx.shadowColor = o.halo;
+    ctx.shadowBlur = size * 0.45;
+  }
+  const passes = o.halo ? 3 : 1; // stacked passes thicken the halo
+  let w = 0;
+  if (o.tracking && o.tracking > 0) {
+    // manual tracking (letterSpacing canvas support varies)
+    const chars = [...text];
+    let total = 0;
+    for (const ch of chars) total += ctx.measureText(ch).width + o.tracking;
+    total -= o.tracking;
+    const x0 = o.align === 'center' ? x - total / 2 : o.align === 'right' ? x - total : x;
+    ctx.textAlign = 'left';
+    for (let p = 0; p < passes; p++) {
+      let cx = x0;
+      for (const ch of chars) {
+        ctx.fillText(ch, cx, y);
+        cx += ctx.measureText(ch).width + o.tracking;
+      }
+    }
+    w = total;
+  } else {
+    for (let p = 0; p < passes; p++) ctx.fillText(text, x, y);
+    w = ctx.measureText(text).width;
+  }
+  ctx.restore();
+  return w;
+}
+
+/** measured width of latin text at the given size/weight (no painting) */
+export function latinWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  size: number,
+  weight = 400,
+  tracking = 0,
+): number {
+  ctx.save();
+  ctx.font = latinFont(size, weight);
+  let w: number;
+  if (tracking > 0) {
+    w = -tracking;
+    for (const ch of text) w += ctx.measureText(ch).width + tracking;
+  } else {
+    w = ctx.measureText(text).width;
+  }
+  ctx.restore();
+  return w;
+}
+
 /**
  * Build a deckled-edge (torn silk) path. `rag` is edge raggedness in px.
  * Deterministic per seed — panels do not boil between frames.
@@ -183,11 +284,41 @@ export interface SealStampOptions {
   vertical?: boolean;
   /** override character ink color */
   charColor?: string;
+  /**
+   * Render `chars` through the latin serif path instead of the authored
+   * glyph registry (EN interface). The stamp WIDENS to fit the measured
+   * text — same paste field, deckle and frame; a wider rounded stamp.
+   */
+  latin?: boolean;
+}
+
+/** latin stamp label font size for a stamp of height h */
+function latinStampSize(h: number): number {
+  return h * 0.36;
+}
+
+/**
+ * Width a sealStamp will take for this label — lets layouts center or
+ * right-align stamps before painting (latin stamps measure their text).
+ */
+export function sealStampWidth(
+  ctx: CanvasRenderingContext2D,
+  chars: string,
+  h: number,
+  o: { vertical?: boolean; latin?: boolean } = {},
+): number {
+  if (o.latin) {
+    const tw = latinWidth(ctx, chars, latinStampSize(h), 600, h * 0.012);
+    return Math.max(h * 0.95, tw + h * 0.55);
+  }
+  const n = Math.max(1, [...chars].length);
+  return o.vertical ? h : n === 1 ? h : h * (0.52 * n + 0.42);
 }
 
 /**
  * Seal stamp — chars pressed in seal paste. `x,y` is top-left; `h` the
- * stamp height; width adapts to the char count. Returns the stamp rect.
+ * stamp height; width adapts to the char count (or the measured latin
+ * text). Returns the stamp rect.
  */
 export function sealStamp(
   ctx: CanvasRenderingContext2D,
@@ -199,8 +330,14 @@ export function sealStamp(
 ): Rect {
   const n = Math.max(1, [...chars].length);
   const vertical = o.vertical ?? false;
-  const w = vertical ? h : n === 1 ? h : h * (0.52 * n + 0.42);
-  const rect: Rect = vertical ? { x, y, w, h: h * (0.52 * n + 0.42) } : { x, y, w, h };
+  const w = o.latin
+    ? sealStampWidth(ctx, chars, h, { latin: true })
+    : vertical
+      ? h
+      : n === 1
+        ? h
+        : h * (0.52 * n + 0.42);
+  const rect: Rect = vertical && !o.latin ? { x, y, w, h: h * (0.52 * n + 0.42) } : { x, y, w, h };
   const seed = o.seed ?? 3;
   const mode = o.mode ?? 'yin';
   const lift = o.lift ? 3 : 0;
@@ -275,6 +412,17 @@ export function sealStamp(
   // characters
   const inkColor =
     o.charColor ?? (mode === 'yin' ? css(SHELL_WHITE, 0.96 * alpha) : css(CINNABAR, 0.95 * alpha));
+  if (o.latin) {
+    latinText(ctx, chars, rx + drawRect.w / 2, ry + drawRect.h / 2 + rect.h * 0.02, latinStampSize(h), {
+      color: inkColor,
+      weight: 600,
+      align: 'center',
+      baseline: 'middle',
+      tracking: h * 0.012,
+    });
+    ctx.restore();
+    return rect;
+  }
   const cs = rect.h * (n === 1 ? 0.64 : 0.5);
   if (vertical) {
     let cy = ry + (drawRect.h - (cs * n + cs * 0.14 * (n - 1))) / 2;

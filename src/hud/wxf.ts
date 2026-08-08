@@ -79,3 +79,40 @@ export function wxfLabel(record: RecordedMove, boardBefore: readonly Piece[]): s
 
   return letter + fileNumber(side, fx) + op + dest;
 }
+
+/**
+ * WXF label for an already-recorded move WITHOUT the pre-move board.
+ *
+ * The HUD's move scroll holds RecordedMoves long after the position moved
+ * on, so the true boardBefore is gone. Everything wxfLabel needs is
+ * derivable from the record itself EXCEPT the tandem front/rear state —
+ * and the record's zh label (built with the real board at move time)
+ * already encodes exactly that in its 前/後 prefix. We synthesize a
+ * minimal boardBefore that reproduces the tandem verdict and delegate to
+ * wxfLabel, keeping one formatting source of truth.
+ */
+export function wxfLabelOfRecord(record: RecordedMove): string {
+  const fx = sqX(record.move.from);
+  const fy = sqY(record.move.from);
+  const mover: Piece = {
+    id: 0,
+    side: record.side,
+    type: record.type,
+    x: fx,
+    y: fy,
+    alive: true,
+  };
+  const board: Piece[] = [mover];
+  const zh = record.label;
+  const isFront = zh.startsWith('前');
+  const isRear = zh.startsWith('後');
+  if (isFront || isRear) {
+    // front = nearer the opponent: RED front has the LARGER y. Place the
+    // twin one step to the mover's other side (a front mover always has a
+    // rear twin behind it, so the synthetic square stays on-board).
+    const towardOwnSide = record.side === RED ? -1 : 1;
+    const twinY = isFront ? fy + towardOwnSide : fy - towardOwnSide;
+    board.push({ ...mover, id: 1, y: twinY });
+  }
+  return wxfLabel(record, board);
+}

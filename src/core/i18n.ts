@@ -68,13 +68,17 @@ export const STRINGS = {
   'btn.skip': { zh: '跳过', en: 'Skip' },
   'btn.codex': { zh: '图鉴', en: 'Codex' },
   'btn.rules': { zh: '棋规', en: 'Rules' },
-  'btn.lang': { zh: 'EN', en: '中文' },
+  // the toggle names the language it SWITCHES TO — latin 'EN' on the zh
+  // screen, the authored 中 seal char on the en screen
+  'btn.lang': { zh: 'EN', en: '中' },
 
   // menu
   'menu.easy': { zh: '初', en: 'Easy' },
   'menu.medium': { zh: '中', en: 'Medium' },
   'menu.hard': { zh: '高', en: 'Hard' },
   'menu.resume': { zh: '复局', en: 'Resume' },
+  /** en-only subtitle under the 《楚汉争霸》 plaque (zh never draws it) */
+  'menu.subtitle': { zh: '楚汉争霸', en: 'The Chu·Han Contention' },
 
   // turn / state
   'state.check': { zh: '将军', en: 'Check!' },
@@ -82,16 +86,20 @@ export const STRINGS = {
   'state.redTurn': { zh: '汉', en: 'Han' },
   'state.blackTurn': { zh: '楚', en: 'Chu' },
 
-  // end card
+  // end card. zh reason strings are RENDERED THROUGH drawTextH (authored
+  // seal-glyph registry) — they must stay exactly the strings the end card
+  // painted before i18n (every char authored); richer zh phrasings would
+  // draw hollow fallback boxes. The en lines render through the latin
+  // serif path and carry the full wording instead.
   'end.victory': { zh: '勝', en: 'Victory' },
   'end.defeat': { zh: '敗', en: 'Defeat' },
   'end.draw': { zh: '和', en: 'Draw' },
-  'end.checkmate': { zh: '将死', en: 'Checkmate' },
-  'end.generalFell': { zh: '帥死', en: 'The marshal has fallen' },
-  'end.stalemate': { zh: '困毙', en: 'Stalemate — no legal move' },
-  'end.perpetual': { zh: '长将作负', en: 'Perpetual check forfeits' },
-  'end.sixtyMove': { zh: '六十回合无吃子', en: '60 moves without a capture' },
-  'end.repetition': { zh: '重复局面', en: 'Repetition' },
+  'end.checkmate': { zh: '將死', en: 'Checkmate' },
+  'end.generalFell': { zh: '帥死', en: 'Checkmate — the marshal falls' },
+  'end.stalemate': { zh: '困毙', en: 'Stalemate — no legal move (a loss in xiangqi)' },
+  'end.perpetual': { zh: '长將', en: 'Perpetual check forfeits' },
+  'end.sixtyMove': { zh: '和棋', en: 'Sixty moves without a capture' },
+  'end.repetition': { zh: '和棋', en: 'Draw by repetition' },
   'end.resign': { zh: '投子', en: 'Resignation' },
 
   // review
@@ -105,3 +113,33 @@ export const STRINGS = {
   // record panel
   'record.title': { zh: '棋局', en: 'Moves' },
 } as const satisfies Record<string, LocalizedString>;
+
+/**
+ * End-card reason line for a game result. zh side reproduces the exact
+ * pre-i18n strings (authored-glyph safe); en gives the full sentence.
+ */
+export function reasonKey(
+  reason:
+    | 'checkmate'
+    | 'stalemate'
+    | 'perpetual-check'
+    | 'sixty-move'
+    | 'repetition'
+    | 'resign',
+  redWon: boolean,
+): keyof typeof STRINGS {
+  switch (reason) {
+    case 'checkmate':
+      return redWon ? 'end.checkmate' : 'end.generalFell';
+    case 'stalemate':
+      return 'end.stalemate';
+    case 'perpetual-check':
+      return 'end.perpetual';
+    case 'sixty-move':
+      return 'end.sixtyMove';
+    case 'repetition':
+      return 'end.repetition';
+    case 'resign':
+      return 'end.resign';
+  }
+}

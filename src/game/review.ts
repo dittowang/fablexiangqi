@@ -37,7 +37,9 @@ import {
 } from '../core/types';
 import { Position, objToMove } from '../engine';
 import { makeFlatMaterial } from '../render/GongbiMaterial';
+import { getLang } from '../core/i18n';
 import { buildLabel } from '../hud/notation';
+import { wxfLabel } from '../hud/wxf';
 import { annotateMove } from './annotate';
 import { CapturedRow, type DeadEntry } from './CapturedRow';
 import type { GameController } from './GameController';
@@ -290,6 +292,11 @@ class ReviewController {
       this.finaleReadyAt = clock.t + FINALE_SETTLE_S;
     });
     bus.on('move:undone', () => this.onUndone());
+    // language switch mid-review: re-issue the best-line labels in the
+    // new notation (the HUD redraws the strip from what we hand it)
+    bus.on('ui:lang', () => {
+      if (this.active) this.applyCursor();
+    });
     fxHooks.updaters.add(this.updater);
     this.registerDebug();
   }
@@ -548,19 +555,22 @@ function buildSnaps(initialFen: string, records: readonly RecordedMove[]): PlySn
   return snaps;
 }
 
-/** Traditional labels for a best line played out from the given pieces. */
+/** Best-line labels played out from the given pieces — traditional
+ *  notation in zh, WXF in en (the review strip renders whatever we hand
+ *  it, so the label path must speak the interface language). */
 function labelLine(
   piecesIn: readonly Piece[],
   line: readonly Move[],
 ): { label: string; side: Side }[] {
   const pieces = piecesIn.map((p) => ({ ...p }));
   const out: { label: string; side: Side }[] = [];
+  const toLabel = getLang() === 'en' ? wxfLabel : buildLabel;
   for (const mv of line) {
     const fx = sqX(mv.from);
     const fy = sqY(mv.from);
     const mover = pieces.find((p) => p.alive && p.x === fx && p.y === fy);
     if (!mover) break;
-    const label = buildLabel(
+    const label = toLabel(
       { move: mv, side: mover.side, type: mover.type, label: '', check: false, evalAfter: NaN },
       pieces.filter((p) => p.alive),
     );

@@ -26,6 +26,7 @@ import {
   type Side,
 } from './core/types';
 import type { FxApi } from './core/testApi';
+import { getLang, setLang, type Lang } from './core/i18n';
 import { setGongbiTime } from './render/GongbiMaterial';
 import { makeFlatMaterial } from './render/GongbiMaterial';
 import { GongbiPipeline } from './render/composer';
@@ -239,6 +240,10 @@ function handleHudAction(action: HudAction): void {
       return;
     case 'rules-next':
       hud?.rulesStep(1);
+      return;
+    case 'lang-toggle':
+      // setLang emits ui:lang — the HUD (and every text cache) reacts there
+      setLang(getLang() === 'zh' ? 'en' : 'zh');
       return;
   }
   switch (action) {
@@ -641,6 +646,14 @@ fx.debug.hud = {
   act: (action: string) => hud && handleHudAction(action as HudAction),
   hitTest: (x: number, y: number) => hud?.hitTest(x, y) ?? null,
   buttons: () => hud?.buttonRects() ?? [],
+  /** move labels exactly as the record panel renders them (lang-aware) */
+  recordLabels: () => hud?.recordLabels() ?? [],
+};
+
+// language probes (i18n verification: toggle + WXF record assertions)
+fx.debug.i18n = {
+  lang: () => getLang(),
+  set: (l: Lang) => setLang(l),
 };
 
 // codex probes: showcase pose + engine-derived diagram verification

@@ -43,19 +43,37 @@ import {
   type PieceType,
   type Side,
 } from '../core/types';
+import { getLang } from '../core/i18n';
 import {
   CODEX_ARMIES,
   CODEX_TAB_ORDER,
   PIECE_PAGES,
   RULES_PAGES,
   czh,
+  czhArt,
   type DiagramSpec,
 } from './codexContent';
-import { KIT, css, deckledPath, inkArrow, inkStroke, sealStamp, silkPanel, type Rect } from './paintKit';
+import {
+  KIT,
+  LATIN_STACK,
+  css,
+  deckledPath,
+  inkArrow,
+  inkStroke,
+  latinText,
+  sealStamp,
+  silkPanel,
+  type Rect,
+} from './paintKit';
 import { drawGlyph, drawTextH } from './sealGlyphs';
 
-/** system-serif stack for body copy (see header register note) */
-const COPY_FONT = '"Songti SC","STSong","Kaiti SC","Noto Serif CJK SC",serif';
+/** system-serif stack for zh body copy (see header register note) */
+const COPY_FONT_ZH = '"Songti SC","STSong","Kaiti SC","Noto Serif CJK SC",serif';
+
+/** current-language body-copy stack (EN: the project's latin serif stack) */
+function copyFont(): string {
+  return getLang() === 'en' ? LATIN_STACK : COPY_FONT_ZH;
+}
 
 export interface CodexEnv {
   hover: string | null;
@@ -392,6 +410,19 @@ export class CodexRenderer {
   private panelCache: { canvas: HTMLCanvasElement; key: string } | null = null;
   private rulesCache: { canvas: HTMLCanvasElement; key: string } | null = null;
 
+  /**
+   * Language switched (ui:lang): drop every text-bearing cache. The cache
+   * keys also carry getLang(), so this is hygiene (memory + wrap entries of
+   * the departed language), not correctness — but both layers are kept so
+   * a future cache can't silently forget the lang key.
+   */
+  invalidate(): void {
+    this.wrapCache.clear();
+    this.chromeCache = null;
+    this.panelCache = null;
+    this.rulesCache = null;
+  }
+
   private cached(
     slot: 'chromeCache' | 'panelCache' | 'rulesCache',
     key: string,
@@ -453,20 +484,35 @@ export class CodexRenderer {
     if (hit) return hit;
     ctx.save();
     ctx.font = font;
-    // CJK wrap with simple kinsoku: closing punctuation never opens a line
-    const closing = new Set([...'。，、：；！？）」』】”’·']);
     const lines: string[] = [];
-    let line = '';
-    for (const ch of text) {
-      const test = line + ch;
-      if (line.length > 0 && !closing.has(ch) && ctx.measureText(test).width > maxW) {
-        lines.push(line);
-        line = ch;
-      } else {
-        line = test;
+    if (getLang() === 'en') {
+      // latin word wrap — break on spaces, never inside a word
+      let line = '';
+      for (const word of text.split(' ')) {
+        const test = line ? `${line} ${word}` : word;
+        if (line && ctx.measureText(test).width > maxW) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = test;
+        }
       }
+      if (line) lines.push(line);
+    } else {
+      // CJK wrap with simple kinsoku: closing punctuation never opens a line
+      const closing = new Set([...'。，、：；！？）」』】”’·']);
+      let line = '';
+      for (const ch of text) {
+        const test = line + ch;
+        if (line.length > 0 && !closing.has(ch) && ctx.measureText(test).width > maxW) {
+          lines.push(line);
+          line = ch;
+        } else {
+          line = test;
+        }
+      }
+      if (line) lines.push(line);
     }
-    if (line) lines.push(line);
     ctx.restore();
     this.wrapCache.set(key, lines);
     return lines;
@@ -481,8 +527,8 @@ export class CodexRenderer {
     maxW: number,
     opts: { color?: string; lineH?: number; bullet?: boolean } = {},
   ): number {
-    const font = `${size.toFixed(1)}px ${COPY_FONT}`;
-    const lineH = opts.lineH ?? size * 1.62;
+    const font = `${size.toFixed(1)}px ${copyFont()}`;
+    const lineH = opts.lineH ?? size * (getLang() === 'en' ? 1.48 : 1.62);
     const lines = this.wrap(ctx, text, font, maxW - (opts.bullet ? size * 1.1 : 0));
     ctx.save();
     ctx.font = font;
@@ -537,7 +583,8 @@ export class CodexRenderer {
 
     // static chrome (cached): full-screen silk backing with the showcase
     // window punched out, window frame, title, rotate hint
-    const chrome = this.cached('chromeCache', `${W}x${H}|${env.dpr}`, W, H, env.dpr, (c) => {
+    const lang = getLang();
+    const chrome = this.cached('chromeCache', `${lang}|${W}x${H}|${env.dpr}`, W, H, env.dpr, (c) => {
       silkPanel(
         c,
         { x: -6, y: -6, w: W + 12, h: H + 12 },
@@ -565,16 +612,25 @@ export class CodexRenderer {
       c.lineWidth = 1.1 * u;
       c.stroke();
       c.restore();
-      // title 棋子图鉴 (authored glyphs) above the window
+      // title above the window — zh: authored glyphs 棋子图鉴; en: serif
       const ts = 34 * u;
       const title = czh('codex.title');
-      drawTextH(c, title, win.x + (win.w - title.length * ts * 1.12) / 2, 26 * u, ts, {
-        color: css(GOLD_DEEP, 0.95),
-        jitterSeed: 311,
-      });
+      if (lang === 'en') {
+        latinText(c, title, win.x + win.w / 2, 28 * u, 30 * u, {
+          color: css(GOLD_DEEP, 0.95),
+          weight: 600,
+          align: 'center',
+          tracking: 2.2 * u,
+        });
+      } else {
+        drawTextH(c, title, win.x + (win.w - title.length * ts * 1.12) / 2, 26 * u, ts, {
+          color: css(GOLD_DEEP, 0.95),
+          jitterSeed: 311,
+        });
+      }
       // rotate/zoom hint under the army stamps
       c.save();
-      c.font = `${(13 * u).toFixed(1)}px ${COPY_FONT}`;
+      c.font = `${(13 * u).toFixed(1)}px ${copyFont()}`;
       c.fillStyle = css(INK, 0.55);
       c.textAlign = 'center';
       c.textBaseline = 'top';
@@ -583,10 +639,11 @@ export class CodexRenderer {
     });
     if (chrome) ctx.drawImage(chrome, 0, 0, W, H);
 
-    // left rail: 7 both-army piece tabs as vertical seal stamps
+    // left rail: 7 both-army piece tabs as vertical seal stamps (EN adds a
+    // small serif name under each stamp so the tabs read without hanzi)
     const tabH = 46 * u;
     const tabRectH = tabH * (0.52 * 2 + 0.42);
-    const gap = 12 * u;
+    const gap = lang === 'en' ? 19 * u : 12 * u;
     let ty = Math.max(84 * u, (H - CODEX_TAB_ORDER.length * (tabRectH + gap)) / 2);
     for (let i = 0; i < CODEX_TAB_ORDER.length; i++) {
       const t = CODEX_TAB_ORDER[i];
@@ -602,6 +659,13 @@ export class CodexRenderer {
         pressed: env.pressed === id,
         alpha: active ? 0.98 : 0.82,
       });
+      if (lang === 'en') {
+        latinText(ctx, czh(PIECE_PAGES[t].nameKey), r.x + r.w / 2, r.y + r.h + 3 * u, 9.5 * u, {
+          color: active ? css(GOLD_DEEP, 0.95) : css(INK, 0.62),
+          weight: active ? 600 : 400,
+          align: 'center',
+        });
+      }
       env.addButton(id, { x: r.x - 4, y: r.y - 4, w: r.w + 8, h: r.h + 8 });
       ty += tabRectH + gap;
     }
@@ -644,11 +708,11 @@ export class CodexRenderer {
       ax += asz + agap;
     }
 
-    // right panel (cached per tab/army/size — fully hover-independent)
+    // right panel (cached per lang/tab/army/size — fully hover-independent)
     const pr: Rect = { x: W - panelW - 16 * u, y: 30 * u, w: panelW, h: H - 54 * u };
     const panel = this.cached(
       'panelCache',
-      `${tab}|${army}|${W}x${H}|${env.dpr}`,
+      `${lang}|${tab}|${army}|${W}x${H}|${env.dpr}`,
       pr.w,
       pr.h,
       env.dpr,
@@ -675,7 +739,9 @@ export class CodexRenderer {
     const wAvail = r.w - pad * 2;
     let y = r.y + 22 * u;
 
-    // headline: active army char large, twin char small, pinyin beneath
+    // headline: active army char large, twin char small, pinyin beneath.
+    // EN adds the English piece name beside the glyph (glyph stays as the
+    // authored-art accent) and the army it belongs to.
     const big = 62 * u;
     const small = 30 * u;
     const chActive = PIECE_CHARS[tab][army];
@@ -689,12 +755,23 @@ export class CodexRenderer {
       color: css(INK, 0.45),
       jitterSeed: 361 + tab,
     });
-    ctx.save();
-    ctx.font = `${(14 * u).toFixed(1)}px ${COPY_FONT}`;
-    ctx.fillStyle = css(GOLD_DEEP, 0.9);
-    ctx.textBaseline = 'top';
-    ctx.fillText(czh(page.pinyinKey), x + big + 14 * u, y + 6 * u);
-    ctx.restore();
+    if (getLang() === 'en') {
+      latinText(ctx, czh(page.nameKey), x + big + 14 * u, y + 2 * u, 24 * u, {
+        color: css(INK, 0.92),
+        weight: 600,
+      });
+      latinText(ctx, czh(page.pinyinKey), x + big + 14 * u + small + 10 * u, y + big - small + 4 * u, 13 * u, {
+        color: css(GOLD_DEEP, 0.9),
+        italic: true,
+      });
+    } else {
+      ctx.save();
+      ctx.font = `${(14 * u).toFixed(1)}px ${copyFont()}`;
+      ctx.fillStyle = css(GOLD_DEEP, 0.9);
+      ctx.textBaseline = 'top';
+      ctx.fillText(czh(page.pinyinKey), x + big + 14 * u, y + 6 * u);
+      ctx.restore();
+    }
     y += big + 10 * u;
     y += this.copy(ctx, czh(page.roleKey), x, y, 15 * u, wAvail, {
       color: css(OCHRE, 0.95),
@@ -725,6 +802,12 @@ export class CodexRenderer {
       heights.push(dH);
       maxDH = Math.max(maxDH, dH);
     }
+    // captions wrap INSIDE their diagram's width (EN captions run long;
+    // clipped or colliding teaching captions are a hard fail)
+    const capSize = 11.5 * u;
+    const capFont = `${capSize.toFixed(1)}px ${copyFont()}`;
+    const capLineH = capSize * 1.35;
+    let maxCapLines = 0;
     for (let i = 0; i < dCount; i++) {
       const spec = page.diagrams[i];
       const dH = heights[i];
@@ -732,16 +815,22 @@ export class CodexRenderer {
       const dRect: Rect = { x: dx, y: y + (maxDH - dH) / 2, w: dW, h: dH };
       this.diagram(ctx, spec, dRect, env.dpr);
       if (spec.captionKey) {
+        const lines = this.wrap(ctx, czh(spec.captionKey), capFont, dW - 6 * u);
+        maxCapLines = Math.max(maxCapLines, lines.length);
         ctx.save();
-        ctx.font = `${(12.5 * u).toFixed(1)}px ${COPY_FONT}`;
+        ctx.font = capFont;
         ctx.fillStyle = css(INK, 0.6);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
-        ctx.fillText(czh(spec.captionKey), dx + dW / 2, y + maxDH + 4 * u);
+        let cy = y + maxDH + 4 * u;
+        for (const line of lines) {
+          ctx.fillText(line, dx + dW / 2, cy);
+          cy += capLineH;
+        }
         ctx.restore();
       }
     }
-    y += maxDH + 26 * u;
+    y += maxDH + 8 * u + maxCapLines * capLineH + 12 * u;
 
     // flavor + tip
     y += this.copy(ctx, czh(page.flavorKey), x, y, 14 * u, wAvail, {
@@ -780,7 +869,7 @@ export class CodexRenderer {
     // arrows and the exit cross react to hover and stay live
     const pageCv = this.cached(
       'rulesCache',
-      `${pi}|${W}x${H}|${env.dpr}`,
+      `${getLang()}|${pi}|${W}x${H}|${env.dpr}`,
       pw,
       ph,
       env.dpr,
@@ -815,14 +904,14 @@ export class CodexRenderer {
     const page = RULES_PAGES[pageIdx];
     silkPanel(ctx, { x: 0, y: 0, w: pw, h: ph }, { seed: 400 + pageIdx, alpha: 0.97, weave: 0.65, rag: 4 });
 
-    // heading: 规 seal + title copy + gold rule
+    // heading: 棋规 seal (glyph ART in both languages) + title copy + gold rule
     const hs = 40 * u;
-    sealStamp(ctx, czh('rules.button'), 30 * u, 22 * u, hs, {
+    sealStamp(ctx, czhArt('rules.button'), 30 * u, 22 * u, hs, {
       seed: 410,
       alpha: 0.95,
     });
     ctx.save();
-    ctx.font = `600 ${(27 * u).toFixed(1)}px ${COPY_FONT}`;
+    ctx.font = `600 ${(27 * u).toFixed(1)}px ${copyFont()}`;
     ctx.fillStyle = KIT.ink;
     ctx.textBaseline = 'middle';
     ctx.fillText(czh(page.titleKey), 30 * u + hs * 1.46 + 18 * u, 22 * u + hs / 2);
@@ -858,12 +947,19 @@ export class CodexRenderer {
       const dRect: Rect = { x: 34 * u, y: bodyY + (bodyH - 22 * u - dH) / 2, w: dW, h: dH };
       this.diagram(ctx, spec, dRect, dpr);
       if (spec.captionKey) {
+        const capSize = 12.5 * u;
+        const capFont = `${capSize.toFixed(1)}px ${copyFont()}`;
+        const lines = this.wrap(ctx, czh(spec.captionKey), capFont, dW + 24 * u);
         ctx.save();
-        ctx.font = `${(13 * u).toFixed(1)}px ${COPY_FONT}`;
+        ctx.font = capFont;
         ctx.fillStyle = css(INK, 0.6);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
-        ctx.fillText(czh(spec.captionKey), dRect.x + dW / 2, dRect.y + dH + 6 * u);
+        let capY = dRect.y + dH + 6 * u;
+        for (const line of lines) {
+          ctx.fillText(line, dRect.x + dW / 2, capY);
+          capY += capSize * 1.35;
+        }
         ctx.restore();
       }
       textX = 34 * u + dW + 30 * u;
@@ -888,27 +984,35 @@ export class CodexRenderer {
     }
     const counter = String(pageIdx + 1);
     const cs = 15 * u;
-    const cw = drawTextH(ctx, counter, pw / 2 - 24 * u, cy - 34 * u, cs, {
-      color: KIT.inkSoft,
-      jitterSeed: 440,
-      gap: 1.6 * u,
-    });
-    inkStroke(
-      ctx,
-      [
-        [pw / 2 - 24 * u + cw + 4 * u, cy - 34 * u + cs],
-        [pw / 2 - 24 * u + cw + 12 * u, cy - 34 * u],
-      ],
-      1.6 * u,
-      KIT.inkSoft,
-      441,
-      0.6,
-    );
-    drawTextH(ctx, String(RULES_PAGES.length), pw / 2 - 24 * u + cw + 17 * u, cy - 34 * u, cs, {
-      color: css(INK, 0.5),
-      jitterSeed: 442,
-      gap: 1.6 * u,
-    });
+    if (getLang() === 'en') {
+      // latin digits in the serif register (seal digits are the zh voice)
+      latinText(ctx, `${counter} / ${RULES_PAGES.length}`, pw / 2, cy - 33 * u, cs, {
+        color: KIT.inkSoft,
+        align: 'center',
+      });
+    } else {
+      const cw = drawTextH(ctx, counter, pw / 2 - 24 * u, cy - 34 * u, cs, {
+        color: KIT.inkSoft,
+        jitterSeed: 440,
+        gap: 1.6 * u,
+      });
+      inkStroke(
+        ctx,
+        [
+          [pw / 2 - 24 * u + cw + 4 * u, cy - 34 * u + cs],
+          [pw / 2 - 24 * u + cw + 12 * u, cy - 34 * u],
+        ],
+        1.6 * u,
+        KIT.inkSoft,
+        441,
+        0.6,
+      );
+      drawTextH(ctx, String(RULES_PAGES.length), pw / 2 - 24 * u + cw + 17 * u, cy - 34 * u, cs, {
+        color: css(INK, 0.5),
+        jitterSeed: 442,
+        gap: 1.6 * u,
+      });
+    }
   }
 
   private exitCross(

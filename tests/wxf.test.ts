@@ -3,7 +3,7 @@
  * two label paths can never drift apart semantically.
  */
 import { describe, expect, it } from 'vitest';
-import { wxfLabel } from '../src/hud/wxf';
+import { wxfLabel, wxfLabelOfRecord } from '../src/hud/wxf';
 import { parseFen, START_FEN } from '../src/core/notation';
 import {
   BLACK,
@@ -111,5 +111,49 @@ describe('wxfLabel — tandem prefix', () => {
     const board = [mk(RED, PieceType.Horse, 7, 4), mk(RED, PieceType.Horse, 7, 0)];
     // front horse (7,4) → (6,6): dest file 3? red file of x6 = 3 → +H+3
     expect(wxfLabel(rec(RED, PieceType.Horse, [7, 4], [6, 6]), board)).toBe('+H+3');
+  });
+});
+
+describe('wxfLabelOfRecord — record-only adapter (EN move scroll)', () => {
+  const recWith = (
+    side: Side,
+    type: PieceType,
+    from: [number, number],
+    to: [number, number],
+    label: string,
+  ): RecordedMove => ({ ...rec(side, type, from, to), label });
+
+  it('plain move needs no board: 炮二平五 → C2=5', () => {
+    expect(
+      wxfLabelOfRecord(recWith(RED, PieceType.Cannon, [7, 2], [4, 2], '炮二平五')),
+    ).toBe('C2=5');
+  });
+  it('diagonal mover: 馬8進7 (black) → H8+7', () => {
+    expect(
+      wxfLabelOfRecord(recWith(BLACK, PieceType.Horse, [7, 9], [6, 7], '馬8進7')),
+    ).toBe('H8+7');
+  });
+  it('front-of-tandem via 前 prefix: 前俥退二 → +R-2', () => {
+    expect(
+      wxfLabelOfRecord(recWith(RED, PieceType.Chariot, [3, 5], [3, 3], '前俥退二')),
+    ).toBe('+R-2');
+  });
+  it('rear-of-tandem via 後 prefix: 後俥進二 → -R+2', () => {
+    expect(
+      wxfLabelOfRecord(recWith(RED, PieceType.Chariot, [3, 1], [3, 3], '後俥進二')),
+    ).toBe('-R+2');
+  });
+  it('black front soldier: 前卒平6 → +P=6', () => {
+    expect(
+      wxfLabelOfRecord(recWith(BLACK, PieceType.Soldier, [4, 4], [5, 4], '前卒平6')),
+    ).toBe('+P=6');
+  });
+  it('agrees with wxfLabel for every non-tandem start move', () => {
+    // spot: soldier P7+1 both paths
+    const r = rec(RED, PieceType.Soldier, [2, 3], [2, 4]);
+    const viaBoard = wxfLabel(r, start);
+    const viaRecord = wxfLabelOfRecord({ ...r, label: '兵七進一' });
+    expect(viaRecord).toBe(viaBoard);
+    expect(viaRecord).toBe('P7+1');
   });
 });

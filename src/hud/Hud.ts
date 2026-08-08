@@ -21,6 +21,15 @@
  * use simplified. 汉 must never appear on screen alongside 漢 — sole
  * exception: the menu title 《楚汉争霸》 uses the player-chosen simplified
  * 汉, and the menu screen shows no traditional 漢 beside it.
+ *
+ * LANGUAGE LAYER (core/i18n): every surface renders in zh or en from
+ * getLang(). EN text goes through the latin serif path (paintKit
+ * latinText / sealStamp{latin}); authored seal glyphs stay as decorative
+ * accents (big 勝 over VICTORY, the 將 check stamp, difficulty seals,
+ * faction stamps). The move record shows WXF notation in EN
+ * (wxfLabelOfRecord). Every text cache keys on getLang() AND flushes on
+ * the ui:lang bus event. World-art (river slabs 楚河/漢界, banners, the
+ * title plaque) stays Chinese in both languages.
  */
 import { bus } from '../core/events';
 import {
@@ -48,10 +57,23 @@ import {
   SILK,
   SILK_DARK,
 } from '../core/palette';
+import { getLang, reasonKey, t } from '../core/i18n';
 import { drawGlyph, drawTextH } from './sealGlyphs';
-import { KIT, css, deckledPath, inkArrow, inkStroke, sealStamp, silkPanel, type Rect } from './paintKit';
+import {
+  KIT,
+  css,
+  deckledPath,
+  inkArrow,
+  inkStroke,
+  latinText,
+  sealStamp,
+  sealStampWidth,
+  silkPanel,
+  type Rect,
+} from './paintKit';
 import { CodexRenderer, type CodexEnv } from './codex';
-import { RULES_PAGES, czh } from './codexContent';
+import { RULES_PAGES, czhArt } from './codexContent';
+import { wxfLabelOfRecord } from './wxf';
 import { PieceType } from '../core/types';
 
 export type HudAction =
@@ -86,7 +108,9 @@ export type HudAction =
   | 'rules-open'
   | 'rules-exit'
   | 'rules-prev'
-  | 'rules-next';
+  | 'rules-next'
+  // language toggle (EN/中 seal — menu corner + play rail)
+  | 'lang-toggle';
 
 type HudScreen = 'menu' | 'play' | 'end' | 'review' | 'codex' | 'rules';
 
@@ -264,6 +288,13 @@ export class Hud {
       }),
       on('review:exit', () => (s.screen = s.result ? 'end' : 'play')),
       on('ui:sound', (p) => (s.soundOn = p.on)),
+      on('ui:lang', () => {
+        // full repaint with flushed text caches — every cache key also
+        // carries getLang(), so this covers both layers of the contract
+        this.scrollCache = null;
+        this.textCache.clear();
+        this.codex.invalidate();
+      }),
     );
   }
 
@@ -341,6 +372,12 @@ export class Hud {
   /** harness access to the live button rects (synthetic pointer targeting) */
   buttonRects(): { id: HudAction; r: Rect }[] {
     return this.buttons.map((b) => ({ id: b.id, r: { ...b.r } }));
+  }
+
+  /** the move labels exactly as the record panel shows them (lang-aware) */
+  recordLabels(): string[] {
+    const en = getLang() === 'en';
+    return this.state.moves.map((r) => (en ? wxfLabelOfRecord(r) : r.label));
   }
 
   /** best-line row for the review strip; labels are colored by mover side */
@@ -473,6 +510,16 @@ export class Hud {
       glow: 0.55 * a,
       alpha: 0.97,
     });
+    if (getLang() === 'en') {
+      // the 將 seal stays as the stamp art; the word lands beneath it
+      latinText(this.ctx, t('state.check'), W / 2, 96 * u + sz + 14 * u, 22 * u, {
+        color: css(CHECK_PULSE, 0.95),
+        weight: 600,
+        align: 'center',
+        tracking: 1.6 * u,
+        halo: css(SHELL_WHITE, 0.9),
+      });
+    }
     this.ctx.restore();
   }
 
@@ -485,12 +532,23 @@ export class Hud {
     const ph = 208 * u;
     silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 21, alpha: 0.78, weave: 0.6 });
 
-    // difficulty seal
+    // difficulty seal (EN: small serif caption under the authored seal)
     const ds = 52 * u;
     sealStamp(ctx, DIFF_CHAR[s.difficulty], px + (pw - ds) / 2, py + 14 * u, ds, {
       seed: 41,
       alpha: 0.96,
     });
+    const en = getLang() === 'en';
+    if (en) {
+      const diffKey =
+        s.difficulty === 'easy' ? 'menu.easy' : s.difficulty === 'hard' ? 'menu.hard' : 'menu.medium';
+      latinText(ctx, t(diffKey).toUpperCase(), px + pw / 2, py + 14 * u + ds + 2.5 * u, 8.5 * u, {
+        color: css(INK, 0.62),
+        weight: 600,
+        align: 'center',
+        tracking: 1.4 * u,
+      });
+    }
 
     // turn stamps 汉 / 楚
     const ts = 42 * u;
@@ -538,9 +596,22 @@ export class Hud {
       alpha: s.sideToMove === BLACK ? 1 : 0.8,
     });
     checkRing(tx + ts + gap, ty, BLACK);
+    if (en) {
+      // the faction stamps stay glyph art; EN names them beneath
+      latinText(ctx, t('state.redTurn'), tx + ts / 2, ty + ts + 4 * u, 9 * u, {
+        color: css(CINNABAR, s.sideToMove === RED ? 0.95 : 0.6),
+        weight: s.sideToMove === RED ? 600 : 400,
+        align: 'center',
+      });
+      latinText(ctx, t('state.blackTurn'), tx + ts + gap + ts / 2, ty + ts + 4 * u, 9 * u, {
+        color: css(INK, s.sideToMove === BLACK ? 0.9 : 0.55),
+        weight: s.sideToMove === BLACK ? 600 : 400,
+        align: 'center',
+      });
+    }
 
     // thinking spinner — ink dabs circling like a loaded brush
-    const sy = ty + ts + 30 * u;
+    const sy = ty + ts + (en ? 36 : 30) * u;
     if (s.thinking) {
       const cx = px + pw / 2;
       const rr = 13 * u;
@@ -666,11 +737,20 @@ export class Hud {
     silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 51, alpha: 1, weave: 0, border: false });
     silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 51, alpha: 0.9, weave: 0.7 });
 
-    // heading 棋谱 (棋 + 谱 not authored → use 棋局)
-    drawTextH(ctx, '棋局', px + pw / 2 - 21 * u, py + 10 * u, 20 * u, {
-      color: css(GOLD_DEEP, 0.9),
-      jitterSeed: 8,
-    });
+    // heading — zh 棋局 (棋 + 谱 not authored), en 'Moves' in the serif voice
+    if (getLang() === 'en') {
+      latinText(ctx, t('record.title').toUpperCase(), px + pw / 2, py + 12 * u, 15 * u, {
+        color: css(GOLD_DEEP, 0.9),
+        weight: 600,
+        align: 'center',
+        tracking: 3 * u,
+      });
+    } else {
+      drawTextH(ctx, '棋局', px + pw / 2 - 21 * u, py + 10 * u, 20 * u, {
+        color: css(GOLD_DEEP, 0.9),
+        jitterSeed: 8,
+      });
+    }
     inkStroke(
       ctx,
       [
@@ -694,10 +774,15 @@ export class Hud {
 
   private renderScrollContent(inner: Rect, u: number): void {
     const s = this.state;
+    const en = getLang() === 'en';
     const glyph = 19 * u;
     const numH = 12 * u;
-    const entryH = numH + glyph * 4 + glyph * 0.42 + 10 * u;
-    const colW = 38 * u;
+    // EN rows are horizontal WXF lines ("12 · C2=5"); zh entries are the
+    // traditional vertical four-character columns
+    const entryH = en ? 23 * u : numH + glyph * 4 + glyph * 0.42 + 10 * u;
+    // EN column: 21u number gutter + ~30u label + annotation stamp + check
+    // dot, all clear of each other; two columns fill the panel exactly
+    const colW = en ? 72 * u : 38 * u;
     const perCol = Math.max(2, Math.floor(inner.h / entryH));
     const nCols = Math.max(1, Math.ceil(s.moves.length / perCol));
     const totalW = nCols * colW;
@@ -705,7 +790,7 @@ export class Hud {
     this.scrollTarget = Math.max(0, totalW - inner.w);
     const dpr = this.dpr;
     const nq = s.moves.reduce((a, m) => a + (m.quality ? 1 : 0), 0);
-    const key = `${s.moves.length}|${nq}|${Math.round(this.scrollX)}|${Math.round(inner.w)}x${Math.round(inner.h)}|${u.toFixed(2)}`;
+    const key = `${getLang()}|${s.moves.length}|${nq}|${Math.round(this.scrollX)}|${Math.round(inner.w)}x${Math.round(inner.h)}|${u.toFixed(2)}`;
     if (!this.scrollCache || this.scrollCache.key !== key) {
       const cv = this.scrollCache?.canvas ?? document.createElement('canvas');
       cv.width = Math.max(1, Math.round(inner.w * dpr));
@@ -725,9 +810,54 @@ export class Hud {
         const cy = row * entryH;
         const newest = i === s.moves.length - 1;
         const newestCol = col === Math.ceil(s.moves.length / perCol) - 1;
-        if (newestCol) {
+        if (newestCol && (!en || row === 0)) {
           c.fillStyle = css(GAMBOGE, 0.1);
           c.fillRect(cx - 3 * u, 0, colW - 2 * u, inner.h);
+        }
+        if (en) {
+          // one WXF line per move: number gutter · label · markers
+          const midY = cy + entryH / 2 + 1 * u;
+          latinText(c, String(i + 1), cx + 15 * u, midY, 10 * u, {
+            color: css(GOLD_DEEP, 0.85),
+            align: 'right',
+            baseline: 'middle',
+          });
+          const color =
+            rec.side === RED ? css(CINNABAR, newest ? 1 : 0.88) : css(INK, newest ? 0.95 : 0.8);
+          const label = wxfLabelOfRecord(rec);
+          const lw = latinText(c, label, cx + 21 * u, midY, 13 * u, {
+            color,
+            weight: newest ? 600 : 400,
+            baseline: 'middle',
+          });
+          if (rec.check) {
+            c.fillStyle = css(CHECK_PULSE, 0.9);
+            c.beginPath();
+            c.arc(cx + colW - 6 * u, midY, 2.2 * u, 0, Math.PI * 2);
+            c.fill();
+          }
+          const ann = this.annotationOf(rec);
+          if (ann) {
+            drawGlyph(c, ann.ch, cx + colW - 21 * u, midY - 5.5 * u, 11 * u, {
+              color: ann.color,
+              jitterSeed: 210 + i,
+              weight: 1.3,
+            });
+          }
+          if (newest) {
+            inkStroke(
+              c,
+              [
+                [cx + 21 * u, midY + 8.5 * u],
+                [cx + 21 * u + Math.max(24 * u, lw), midY + 8.5 * u],
+              ],
+              1.4 * u,
+              css(GOLD, 0.9),
+              90 + i,
+              0.8,
+            );
+          }
+          continue;
         }
         // move number, small seal digits
         const numStr = String(i + 1);
@@ -824,17 +954,21 @@ export class Hud {
     // space at every camera. The bottom-center is where the near rank of
     // pieces (the player's own general at low/endgame framing) lives, so
     // UI must never anchor there.
-    const h = 44 * u;
+    const en = getLang() === 'en';
     const gap = 12 * u;
-    const defs: { id: HudAction; chars: string }[] = [
-      { id: 'takeback', chars: '悔棋' },
-      { id: 'hint', chars: '提示' },
-      { id: 'review', chars: '复盘' },
-      { id: 'codex-open-play', chars: czh('codex.button') },
-      { id: 'newgame', chars: '新局' },
-      { id: 'sound', chars: '音' },
+    // EN stamps run wider (measured text) so slightly shorter keeps mass
+    const bh = en ? 38 * u : 44 * u;
+    const defs: { id: HudAction; label: string; latin: boolean; h: number }[] = [
+      { id: 'takeback', label: en ? t('btn.takeback') : '悔棋', latin: en, h: bh },
+      { id: 'hint', label: en ? t('btn.hint') : '提示', latin: en, h: bh },
+      { id: 'review', label: en ? t('btn.review') : '复盘', latin: en, h: bh },
+      { id: 'codex-open-play', label: en ? t('btn.codex') : czhArt('codex.button'), latin: en, h: bh },
+      { id: 'newgame', label: en ? t('btn.newgame') : '新局', latin: en, h: bh },
+      { id: 'sound', label: en ? t('btn.sound') : '音', latin: en, h: bh },
+      // language seal: latin 'EN' on the zh screen, authored 中 on the en
+      { id: 'lang-toggle', label: t('btn.lang'), latin: !en, h: 30 * u },
     ];
-    const stackH = defs.length * h + (defs.length - 1) * gap;
+    const stackH = defs.reduce((a, d) => a + d.h, 0) + (defs.length - 1) * gap;
     const colCx = (14 + 128 / 2) * u; // center of the left panel column
     // just under the eval strip (its 漢 foot glyph ends ~24u below the bar)
     const evalBottom = 248 * u + Math.max(0, Math.min(H - 368 * u, 340 * u));
@@ -842,10 +976,11 @@ export class Hud {
     y = Math.max(y, 14 * u);
     for (let i = 0; i < defs.length; i++) {
       const d = defs[i];
-      const bw = [...d.chars].length === 1 ? h : h * (0.52 * 2 + 0.42);
-      const r = sealStamp(this.ctx, d.chars, colCx - bw / 2, y, h, {
+      const bw = sealStampWidth(this.ctx, d.label, d.h, { latin: d.latin });
+      const r = sealStamp(this.ctx, d.label, colCx - bw / 2, y, d.h, {
         seed: 70 + i,
-        mode: 'yin',
+        mode: d.id === 'lang-toggle' ? 'yang' : 'yin',
+        latin: d.latin,
         lift: this.hover === d.id && this.pressed !== d.id,
         pressed: this.pressed === d.id,
         glow: this.hover === d.id ? 0.8 : 0,
@@ -865,7 +1000,7 @@ export class Hud {
         );
       }
       this.buttons.push({ id: d.id, r: { x: r.x, y: r.y - 4, w: r.w, h: r.h + 8 } });
-      y += h + gap;
+      y += d.h + gap;
     }
   }
 
@@ -878,10 +1013,20 @@ export class Hud {
     this.ctx.save();
     this.ctx.globalAlpha = pulse;
     silkPanel(this.ctx, { x, y, w, h }, { seed: 81, alpha: 0.85, weave: 0.4, rag: 2 });
-    drawTextH(this.ctx, '跳过', x + (w - 52 * u) / 2, y + (h - 24 * u) / 2, 24 * u, {
-      color: KIT.ink,
-      jitterSeed: 12,
-    });
+    if (getLang() === 'en') {
+      latinText(this.ctx, t('btn.skip'), x + w / 2, y + h / 2, 19 * u, {
+        color: KIT.ink,
+        weight: 600,
+        align: 'center',
+        baseline: 'middle',
+        tracking: 1.2 * u,
+      });
+    } else {
+      drawTextH(this.ctx, '跳过', x + (w - 52 * u) / 2, y + (h - 24 * u) / 2, 24 * u, {
+        color: KIT.ink,
+        jitterSeed: 12,
+      });
+    }
     this.ctx.restore();
     this.buttons.push({ id: 'skip-intro', r: { x, y, w, h } });
   }
@@ -942,7 +1087,9 @@ export class Hud {
       ctx.stroke();
     }
     // title 《楚汉争霸》 in gold — player-chosen; 汉 stays in the simplified
-    // form the player typed (title register is exempt from the 漢-only law)
+    // form the player typed (title register is exempt from the 漢-only law).
+    // The plaque is world-art and stays hanzi in BOTH languages; EN sets an
+    // engraved subtitle beneath it.
     const ts = 108 * u;
     let tx = px + (pw - ts * 4 - ts * 0.18 * 3) / 2;
     const chars = '楚汉争霸';
@@ -956,17 +1103,27 @@ export class Hud {
       tx += ts * 1.18;
       ci++;
     }
+    const en = getLang() === 'en';
+    if (en) {
+      latinText(ctx, t('menu.subtitle').toUpperCase(), W / 2, py + ph + 16 * u, 17 * u, {
+        color: css(GOLD, 0.92),
+        weight: 600,
+        align: 'center',
+        tracking: 4.5 * u,
+        halo: css(INK, 0.75),
+      });
+    }
 
-    // difficulty seals
+    // difficulty seals (authored 初/中/高 in both languages; EN captions)
     const ss = 78 * u;
     const gap = 46 * u;
     const total = ss * 3 + gap * 2;
     let sx = (W - total) / 2;
     const sy = H * 0.55;
-    const seals: { id: HudAction; ch: string }[] = [
-      { id: 'menu-easy', ch: '初' },
-      { id: 'menu-medium', ch: '中' },
-      { id: 'menu-hard', ch: '高' },
+    const seals: { id: HudAction; ch: string; key: 'menu.easy' | 'menu.medium' | 'menu.hard' }[] = [
+      { id: 'menu-easy', ch: '初', key: 'menu.easy' },
+      { id: 'menu-medium', ch: '中', key: 'menu.medium' },
+      { id: 'menu-hard', ch: '高', key: 'menu.hard' },
     ];
     for (let i = 0; i < seals.length; i++) {
       const d = seals[i];
@@ -977,6 +1134,14 @@ export class Hud {
         glow: this.hover === d.id ? 0.7 : 0.12,
         alpha: 0.97,
       });
+      if (en) {
+        latinText(ctx, t(d.key).toUpperCase(), r.x + r.w / 2, r.y + r.h + 8 * u, 11 * u, {
+          color: css(SHELL_WHITE, this.hover === d.id ? 0.98 : 0.8),
+          weight: 600,
+          align: 'center',
+          tracking: 2 * u,
+        });
+      }
       this.buttons.push({ id: d.id, r });
       sx += ss + gap;
     }
@@ -984,12 +1149,13 @@ export class Hud {
     // resume seal when a save exists
     if (this.state.hasSave) {
       const rs = 52 * u;
-      const rw = rs * (0.52 * 2 + 0.42);
+      const rw = sealStampWidth(this.ctx, en ? t('menu.resume') : '复局', rs, { latin: en });
       const rx = (W - rw) / 2;
       const ry = sy + ss + 42 * u;
-      const r = sealStamp(this.ctx, '复局', rx, ry, rs, {
+      const r = sealStamp(this.ctx, en ? t('menu.resume') : '复局', rx, ry, rs, {
         seed: 140,
         mode: 'yang',
+        latin: en,
         lift: this.hover === 'menu-resume' && this.pressed !== 'menu-resume',
         pressed: this.pressed === 'menu-resume',
         glow: this.hover === 'menu-resume' ? 0.6 : 0,
@@ -1001,27 +1167,44 @@ export class Hud {
     // codex + rules primer entries beneath the difficulty row
     {
       const cs = 46 * u;
-      const cw = cs * (0.52 * 2 + 0.42);
       const cgap = 30 * u;
       const cy = sy + ss + 42 * u + (this.state.hasSave ? 52 * u + 26 * u : 0);
-      let cx = (W - cw * 2 - cgap) / 2;
-      const entries: { id: HudAction; labelKey: string }[] = [
-        { id: 'codex-open', labelKey: 'codex.button' },
-        { id: 'rules-open', labelKey: 'rules.button' },
+      const entries: { id: HudAction; label: string }[] = [
+        { id: 'codex-open', label: en ? t('btn.codex') : czhArt('codex.button') },
+        { id: 'rules-open', label: en ? t('btn.rules') : czhArt('rules.button') },
       ];
+      const widths = entries.map((e) => sealStampWidth(this.ctx, e.label, cs, { latin: en }));
+      let cx = (W - widths[0] - widths[1] - cgap) / 2;
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
-        const r = sealStamp(this.ctx, czh(e.labelKey), cx, cy, cs, {
+        const r = sealStamp(this.ctx, e.label, cx, cy, cs, {
           seed: 145 + i,
           mode: 'yang',
+          latin: en,
           lift: this.hover === e.id && this.pressed !== e.id,
           pressed: this.pressed === e.id,
           glow: this.hover === e.id ? 0.6 : 0,
           alpha: 0.94,
         });
         this.buttons.push({ id: e.id, r });
-        cx += cw + cgap;
+        cx += widths[i] + cgap;
       }
+    }
+
+    // language seal — bottom corner, reachable before any game starts
+    {
+      const ls = 34 * u;
+      const label = t('btn.lang');
+      const r = sealStamp(this.ctx, label, 20 * u, H - ls - 20 * u, ls, {
+        seed: 148,
+        mode: 'yang',
+        latin: !en,
+        lift: this.hover === 'lang-toggle' && this.pressed !== 'lang-toggle',
+        pressed: this.pressed === 'lang-toggle',
+        glow: this.hover === 'lang-toggle' ? 0.6 : 0.1,
+        alpha: 0.95,
+      });
+      this.buttons.push({ id: 'lang-toggle', r: { x: r.x - 4, y: r.y - 4, w: r.w + 8, h: r.h + 8 } });
     }
   }
 
@@ -1038,18 +1221,9 @@ export class Hud {
   private reasonText(): string {
     const r = this.state.result;
     if (!r) return '';
-    switch (r.reason) {
-      case 'checkmate':
-        return r.winner === RED ? '將死' : '帥死';
-      case 'stalemate':
-        return '困毙';
-      case 'perpetual-check':
-        return '长將';
-      case 'resign':
-        return '投子';
-      default:
-        return '和棋';
-    }
+    // zh strings in the table reproduce the pre-i18n end card exactly
+    // (authored-glyph safe); en carries the full serif sentence
+    return t(reasonKey(r.reason, r.winner === RED));
   }
 
   private renderEnd(W: number, H: number, u: number): void {
@@ -1065,40 +1239,60 @@ export class Hud {
     const py = (H - ph) / 2 - 14 * u;
     silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 151, alpha: 0.94, weave: 0.7, rag: 4 });
 
+    const en = getLang() === 'en';
     const { ch, color } = this.resultChar();
-    drawGlyph(ctx, ch, px + (pw - 180 * u) / 2, py + 34 * u, 180 * u, {
+    // the big 勝/敗/和 stays glyph art in both languages; EN sets the word
+    // and full reason beneath it in the serif voice
+    const glyphSize = en ? 164 * u : 180 * u;
+    drawGlyph(ctx, ch, px + (pw - glyphSize) / 2, py + (en ? 26 : 34) * u, glyphSize, {
       color,
       jitterSeed: 61,
       weight: 1.1,
     });
-    // reason line
-    const reason = this.reasonText();
-    const rs = 30 * u;
-    drawTextH(ctx, reason, px + (pw - reason.length * rs * 1.12) / 2, py + 232 * u, rs, {
-      color: KIT.inkSoft,
-      jitterSeed: 62,
-    });
+    if (en) {
+      const r = this.state.result;
+      const word =
+        !r || r.winner === -1 ? t('end.draw') : r.winner === RED ? t('end.victory') : t('end.defeat');
+      latinText(ctx, word.toUpperCase(), px + pw / 2, py + 206 * u, 30 * u, {
+        color,
+        weight: 600,
+        align: 'center',
+        tracking: 5 * u,
+      });
+      latinText(ctx, this.reasonText(), px + pw / 2, py + 248 * u, 16 * u, {
+        color: KIT.inkSoft,
+        align: 'center',
+      });
+    } else {
+      const reason = this.reasonText();
+      const rs = 30 * u;
+      drawTextH(ctx, reason, px + (pw - reason.length * rs * 1.12) / 2, py + 232 * u, rs, {
+        color: KIT.inkSoft,
+        jitterSeed: 62,
+      });
+    }
     // buttons
     const bh = 48 * u;
-    const bw = bh * (0.52 * 2 + 0.42);
     const gap = 34 * u;
-    let bx = px + (pw - bw * 2 - gap) / 2;
-    const by = py + ph - bh - 30 * u;
-    const defs: { id: HudAction; chars: string }[] = [
-      { id: 'end-review', chars: '复盘' },
-      { id: 'end-new', chars: '新局' },
+    const defs: { id: HudAction; label: string }[] = [
+      { id: 'end-review', label: en ? t('btn.review') : '复盘' },
+      { id: 'end-new', label: en ? t('btn.newgame') : '新局' },
     ];
+    const widths = defs.map((d) => sealStampWidth(ctx, d.label, bh, { latin: en }));
+    let bx = px + (pw - widths[0] - widths[1] - gap) / 2;
+    const by = py + ph - bh - 30 * u;
     for (let i = 0; i < defs.length; i++) {
       const d = defs[i];
-      const r = sealStamp(ctx, d.chars, bx, by, bh, {
+      const r = sealStamp(ctx, d.label, bx, by, bh, {
         seed: 160 + i,
+        latin: en,
         lift: this.hover === d.id && this.pressed !== d.id,
         pressed: this.pressed === d.id,
         glow: this.hover === d.id ? 0.6 : 0,
         alpha: 0.96,
       });
       this.buttons.push({ id: d.id, r });
-      bx += bw + gap;
+      bx += widths[i] + gap;
     }
     ctx.restore();
   }
@@ -1150,51 +1344,81 @@ export class Hud {
     mkArrow('review-prev', px + 52 * u, -1);
     mkArrow('review-next', px + pw - 96 * u, 1);
 
-    // ply counter  "12/24" in seal digits
+    // ply counter  "12/24" — seal digits in zh, serif in EN
+    const en = getLang() === 'en';
     const total = s.moves.length;
     const counter = `${s.reviewPly}`;
     const cs = 21 * u;
-    const cx0 = px + pw / 2 - 60 * u;
-    let cx = cx0;
-    cx += drawTextH(ctx, counter, cx, ay - cs / 2, cs, {
-      color: KIT.ink,
-      jitterSeed: 71,
-      gap: 2 * u,
-    });
-    inkStroke(
-      ctx,
-      [
-        [cx + 6 * u, ay + cs * 0.45],
-        [cx + 16 * u, ay - cs * 0.5],
-      ],
-      2 * u,
-      KIT.inkSoft,
-      182,
-      0.8,
-    );
-    drawTextH(ctx, String(total), cx + 22 * u, ay - cs / 2, cs, {
-      color: KIT.inkSoft,
-      jitterSeed: 72,
-      gap: 2 * u,
-    });
+    if (en) {
+      latinText(ctx, `${counter} / ${total}`, px + pw / 2 - 36 * u, ay, 19 * u, {
+        color: KIT.ink,
+        baseline: 'middle',
+      });
+    } else {
+      const cx0 = px + pw / 2 - 60 * u;
+      let cx = cx0;
+      cx += drawTextH(ctx, counter, cx, ay - cs / 2, cs, {
+        color: KIT.ink,
+        jitterSeed: 71,
+        gap: 2 * u,
+      });
+      inkStroke(
+        ctx,
+        [
+          [cx + 6 * u, ay + cs * 0.45],
+          [cx + 16 * u, ay - cs * 0.5],
+        ],
+        2 * u,
+        KIT.inkSoft,
+        182,
+        0.8,
+      );
+      drawTextH(ctx, String(total), cx + 22 * u, ay - cs / 2, cs, {
+        color: KIT.inkSoft,
+        jitterSeed: 72,
+        gap: 2 * u,
+      });
+    }
 
-    // annotation stamp for current move
+    // annotation stamp for current move (EN: the word lands beside the
+    // stamp, which stays as the vermilion mark)
     const ann = this.annotationOf(s.reviewRecord);
     if (ann) {
-      sealStamp(ctx, ann.ch, px + pw / 2 + 76 * u, py + 12 * u, 38 * u, {
+      const stampR = sealStamp(ctx, ann.ch, px + pw / 2 + 76 * u, py + 12 * u, 38 * u, {
         seed: 175,
         mode: 'yang',
         charColor: ann.color,
         alpha: 0.96,
       });
+      if (en && s.reviewRecord?.quality) {
+        const wordKey =
+          s.reviewRecord.quality === 'strong'
+            ? 'review.brilliant'
+            : s.reviewRecord.quality === 'inaccuracy'
+              ? 'review.inaccuracy'
+              : 'review.blunder';
+        latinText(ctx, t(wordKey), stampR.x + stampR.w + 9 * u, stampR.y + stampR.h / 2, 14 * u, {
+          color: ann.color,
+          weight: 600,
+          baseline: 'middle',
+        });
+      }
     }
     // current move label left of counter
     if (s.reviewRecord) {
       const color = s.reviewRecord.side === RED ? css(CINNABAR, 0.95) : KIT.ink;
-      drawTextH(ctx, s.reviewRecord.label, px + pw / 2 - 200 * u, ay - 13 * u, 24 * u, {
-        color,
-        jitterSeed: 73,
-      });
+      if (en) {
+        latinText(ctx, wxfLabelOfRecord(s.reviewRecord), px + pw / 2 - 200 * u, ay, 21 * u, {
+          color,
+          weight: 600,
+          baseline: 'middle',
+        });
+      } else {
+        drawTextH(ctx, s.reviewRecord.label, px + pw / 2 - 200 * u, ay - 13 * u, 24 * u, {
+          color,
+          jitterSeed: 73,
+        });
+      }
     }
 
     // engine variation row — a labelled, visually subordinate suggestion
@@ -1209,15 +1433,31 @@ export class Hud {
         alpha: 0.88,
       });
       let lx = px + 42 * u + 21 * u + 4 * u;
-      for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
-        const { label, side } = this.bestLineLabels[i];
-        const color = side === RED ? css(CINNABAR, 0.72) : css(INK, 0.62);
-        lx += drawTextH(ctx, label, lx + 8 * u, ly, ls, {
-          color,
-          jitterSeed: 75 + i,
-          gap: 1.4 * u,
+      if (en) {
+        // 佳 keeps its stamp; the EN row names it and sets serif labels
+        lx += latinText(ctx, t('review.bestLine'), lx + 8 * u, ly + 1 * u, 11.5 * u, {
+          color: css(GOLD_DEEP, 0.9),
+          weight: 600,
+          italic: true,
         });
-        lx += 15 * u;
+        lx += 8 * u;
+        for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
+          const { label, side } = this.bestLineLabels[i];
+          const color = side === RED ? css(CINNABAR, 0.8) : css(INK, 0.68);
+          lx += latinText(ctx, label, lx + 8 * u, ly, 13.5 * u, { color });
+          lx += 10 * u;
+        }
+      } else {
+        for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
+          const { label, side } = this.bestLineLabels[i];
+          const color = side === RED ? css(CINNABAR, 0.72) : css(INK, 0.62);
+          lx += drawTextH(ctx, label, lx + 8 * u, ly, ls, {
+            color,
+            jitterSeed: 75 + i,
+            gap: 1.4 * u,
+          });
+          lx += 15 * u;
+        }
       }
     }
 
