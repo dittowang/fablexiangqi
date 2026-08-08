@@ -33,7 +33,7 @@ import {
 } from '../core/palette';
 import { visualRng } from '../core/rng';
 import { makeGongbiMaterial, makeFlatMaterial } from '../render/GongbiMaterial';
-import { drawGlyph as drawSealGlyph } from '../hud/sealGlyphs';
+import { drawGlyph as drawSealGlyph, hasGlyph as hasSealGlyph } from '../hud/sealGlyphs';
 import { FILES, RANKS, sqX, sqY } from '../core/types';
 
 // ---------------------------------------------------------------------------
@@ -348,8 +348,9 @@ function makeSlabTexture(text: string): THREE.CanvasTexture {
   const y0 = 34;
   const xs = [42, 280];
   for (let i = 0; i < text.length && i < 2; i++) {
-    drawSealGlyph(g, text[i], xs[i] + 3, y0 + 3, size, { color: '#493611', weight: 1.5, jitter: 0.5 });
-    drawSealGlyph(g, text[i], xs[i], y0, size, { color: '#e3c55c', weight: 1.15, jitter: 0.5 });
+    const key = hasSealGlyph(text[i] + '@slab') ? text[i] + '@slab' : text[i]; // full-seal display variant
+    drawSealGlyph(g, key, xs[i] + 3, y0 + 3, size, { color: '#493611', weight: 1.5, jitter: 0.5 });
+    drawSealGlyph(g, key, xs[i], y0, size, { color: '#e3c55c', weight: 1.15, jitter: 0.5 });
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;

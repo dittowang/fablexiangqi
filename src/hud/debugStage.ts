@@ -135,7 +135,10 @@ function renderGlyphSheet(canvas: HTMLCanvasElement, page: number, cols = 3, onl
   // audit layout: every registry glyph, authored version DIRECTLY beside a
   // same-size system-font reference so structure can be compared stroke by
   // stroke. cols = pairs per row.
-  const keys = only ? [...only].filter((k) => k.trim()) : glyphKeys();
+  // `only` splits per char, or on commas so display-variant ids (楚@slab) work
+  const keys = only
+    ? (only.includes(',') ? only.split(',') : [...only]).filter((k) => k.trim())
+    : glyphKeys();
   const cellW = (W - 30) / cols;
   const size = Math.min((cellW - 36) / 2, cols <= 2 ? 400 : 220);
   const cellH = size + 34;
@@ -166,7 +169,7 @@ function renderGlyphSheet(canvas: HTMLCanvasElement, page: number, cols = 3, onl
     ctx.font = `${Math.round(size * 0.92)}px "Songti SC", "STSong", serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(key, cx + 14 + size + 8 + size / 2, cy + 6 + size * 0.54);
+    ctx.fillText([...key][0], cx + 14 + size + 8 + size / 2, cy + 6 + size * 0.54);
     ctx.textBaseline = 'alphabetic';
   }
   ctx.fillStyle = 'rgba(26,20,16,0.6)';

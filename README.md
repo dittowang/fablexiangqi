@@ -1,4 +1,4 @@
-# 楚河汉界 — FableXiangqi
+# 楚汉争霸 — FableXiangqi
 
 A 3D Chinese chess (xiangqi) game for the browser, rendered as **工笔重彩** — gongbi
 heavy-color painting — where every piece is a fully realized ancient soldier:

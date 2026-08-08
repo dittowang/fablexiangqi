@@ -407,6 +407,79 @@ const RAW: Record<string, RawGlyph> = {
   },
 
   // ----- river / armies 楚 河 漢 界 汉 -----
+  //
+  // == Small-seal (小篆) research notes — slab display pair ==
+  // References (2026-08-08):
+  //   楚 · 说文解字 卷六 林部 "叢木。一名荊也。从林疋聲" — seal image
+  //     https://www.shuowen.org/view/3833 (image/5f/5f3d.png)
+  //   漢 · 说文解字 卷十一 水部 "漾也。東爲滄浪水。从水，難省聲" — seal image
+  //     https://www.shuowen.org/view/6973 (image/6c/6ce0.png)
+  //   疋 seal form ≈ 足 with the top loop OPEN (calf, "上象腓腸下从止"),
+  //     over 止 — the closed top loop is what separates 足 from 疋.
+  //
+  // Structure extracted from the 说文 seal graphs:
+  //   楚: 林 on top — each seal 木 is a stem whose tip pokes up between an
+  //      upward-opening crown cup (branches, like 屮) with a second pair of
+  //      limbs drooping down-and-out from mid-stem (roots). Below, 疋: a wide
+  //      rounded calf capsule (open at the lower-left), the shin dropping
+  //      from its left and sweeping right into the long ground stroke of 止,
+  //      a center prong, and a right prong that branches off the center.
+  //   漢: full seal 水 at left — one long sinuous central stream flanked by
+  //      pairs of short broken flows. Right is 𦰩 (難 minus 隹) as a vertical
+  //      stack: 廿 with cup-tipped verticals, a central stem hanging from its
+  //      bar and piercing a rounded 口, a wide crossbar sprouting two
+  //      down-splayed legs, the stem ending on a 土 base bar.
+  // Both are drawn 玉箸-style: even width, rounded turns, vertical elongation.
+  // These full-seal graphs are display variants for the river slabs and the
+  // title plaque; the small 19px registers keep clerical forms below.
+  '楚@slab': {
+    w: 0.62,
+    s: [
+      // 林 — left 木
+      [27, 3, 27, 40],
+      [15, 3, 17, 10, 22, 14, 27, 15, 32, 14, 37, 10, 39, 3],
+      [15, 34, 19, 26, 27, 22, 35, 26, 39, 34],
+      // 林 — right 木
+      [73, 3, 73, 40],
+      [61, 3, 63, 10, 68, 14, 73, 15, 78, 14, 83, 10, 85, 3],
+      [61, 34, 65, 26, 73, 22, 81, 26, 85, 34],
+      // 疋 — calf capsule (open lower-left)
+      [30, 61, 26, 52, 31, 47, 64, 46, 71, 49, 72, 56, 67, 61, 42, 62],
+      // shin sweeping into the 止 ground stroke
+      [30, 61, 27, 71, 27, 80, 32, 87, 44, 90, 66, 90, 82, 88, 91, 84],
+      // center prong
+      [50, 62, 50, 88],
+      // right prong branching off the center
+      [50, 71, 61, 71, 64, 76, 64, 88],
+    ],
+  },
+  '漢@slab': {
+    w: 0.6,
+    s: [
+      // 水 — central stream + flanking flows
+      [21, 8, 17, 26, 23, 46, 17, 66, 21, 88],
+      [10, 14, 7, 28, 11, 42],
+      [10, 52, 7, 66, 11, 80],
+      [30, 16, 28, 30],
+      [30, 58, 28, 72],
+      // 𦰩 — 廿 with cup-tipped verticals
+      [47, 4, 52, 8, 57, 4],
+      [52, 6, 52, 20],
+      [73, 4, 78, 8, 83, 4],
+      [78, 6, 78, 20],
+      [42, 14, 88, 14],
+      // central stem: bar → through 口 → 土 base
+      [65, 14, 65, 82],
+      // rounded 口 pierced by the stem
+      [54, 26, 52, 29, 52, 37, 54, 40, 76, 40, 78, 37, 78, 29, 76, 26, 54, 26],
+      // crossbar with down-splayed legs
+      [46, 52, 84, 52],
+      [60, 53, 51, 62, 44, 71],
+      [70, 53, 79, 62, 86, 71],
+      // 土 base
+      [48, 82, 82, 82],
+    ],
+  },
   楚: {
     w: 0.66,
     s: [
@@ -416,7 +489,8 @@ const RAW: Record<string, RawGlyph> = {
       [10, 15, 42, 15],
       [26, 4, 26, 36],
       [26, 16, 11, 34],
-      [26, 16, 41, 32],
+      // left 木 closes with a 点 (kaishu 林 convention), right keeps the 捺
+      [26, 16, 37, 28],
       [56, 15, 88, 15],
       [72, 4, 72, 36],
       [72, 16, 57, 34],
@@ -424,10 +498,10 @@ const RAW: Record<string, RawGlyph> = {
       // 疋 (as in 定/是 feet) — 横; 竖 dropping from its left third with an
       // up-flick 提; 撇 from the bar curving down-left; long 捺 launching
       // from the 撇's midpoint down-right to the corner
-      [30, 46, 64, 46],
+      [28, 46, 66, 46],
       [36, 46, 36, 87, 53, 79],
-      [62, 46, 55, 60, 46, 70],
-      [54, 58, 72, 71, 93, 85],
+      [64, 46, 56, 62, 44, 74],
+      [52, 60, 72, 72, 93, 85],
     ],
   },
   河: [
@@ -468,9 +542,10 @@ const RAW: Record<string, RawGlyph> = {
     [18, 14, 26, 26],
     [12, 40, 20, 52],
     [10, 70, 26, 56],
-    [40, 20, 82, 20, 80, 32],
-    [80, 32, 66, 56, 42, 84],
-    [48, 46, 68, 66, 90, 84],
+    // 又 — 横撇 in one gesture (bar, fold, sweep to lower-left), then the
+    // 捺 launching under the bar's centre and CROSSING the 撇 mid-descent
+    [38, 22, 82, 22, 78, 32, 60, 56, 40, 82],
+    [52, 26, 66, 50, 90, 84],
   ],
   界: [
     // 田
@@ -486,6 +561,48 @@ const RAW: Record<string, RawGlyph> = {
     [40, 66, 40, 88],
     [60, 66, 60, 92],
   ],
+
+  // ----- title 争 霸 (《楚汉争霸》 menu plaque; render 108px+, never small) -----
+  争: [
+    // ⺈
+    [54, 4, 40, 13],
+    [30, 18, 72, 18, 66, 28],
+    // ⺕ — open on the left
+    [36, 32, 64, 32, 64, 46],
+    [36, 46, 64, 46],
+    // long 横 + 竖钩 piercing from the ⺕ top bar
+    [20, 58, 84, 58],
+    [52, 32, 52, 86, 43, 80],
+  ],
+  霸: {
+    w: 0.52,
+    s: [
+      // 雨 roof
+      [26, 2, 74, 2],
+      [16, 9, 16, 26],
+      [16, 9, 84, 9, 84, 26],
+      [50, 2, 50, 27],
+      [30, 14, 33, 19],
+      [63, 14, 66, 19],
+      [30, 21, 33, 26],
+      [63, 21, 66, 26],
+      // 革 (lower left): 廿, small 口, long bar, spine to the foot
+      [22, 31, 22, 41],
+      [40, 31, 40, 41],
+      [12, 36, 50, 36],
+      [19, 45, 19, 57],
+      [19, 45, 43, 45, 43, 57],
+      [19, 57, 43, 57],
+      [10, 65, 52, 65],
+      [31, 57, 31, 92],
+      // 月 (lower right)
+      [63, 32, 61, 64, 55, 88],
+      [63, 32, 90, 32],
+      [90, 32, 90, 84, 83, 90],
+      [65, 49, 88, 49],
+      [65, 63, 88, 63],
+    ],
+  },
 
   // ----- results 勝 敗 和 -----
   勝: {
@@ -858,6 +975,56 @@ const RAW: Record<string, RawGlyph> = {
     [52, 32, 56, 52, 54, 78, 44, 86, 36, 80],
     [10, 48, 90, 48],
   ],
+
+  // ----- codex / rules entries 图 鉴 规 (simplified UI-verb register) -----
+  图: [
+    // 囗
+    [14, 12, 86, 12],
+    [14, 12, 14, 88],
+    [86, 12, 86, 88],
+    [14, 88, 86, 88],
+    // 冬: 撇, 横撇 folding down-left, 捺, two stacked dots
+    [52, 18, 34, 32],
+    [36, 26, 68, 26, 35, 54],
+    [45, 34, 72, 54],
+    [49, 58, 54, 66],
+    [46, 70, 51, 78],
+  ],
+  鉴: {
+    w: 0.68,
+    s: [
+      // 监-top: two verticals left; short 撇 + 横 + 点 right
+      [20, 4, 20, 34],
+      [34, 8, 34, 34],
+      [60, 2, 50, 12],
+      [52, 14, 84, 14],
+      [64, 20, 70, 30],
+      // 金: 人 roof, two bars, center 竖, side dots, base bar
+      [50, 36, 20, 60],
+      [50, 36, 80, 60],
+      [38, 56, 62, 56],
+      [33, 68, 67, 68],
+      [50, 58, 50, 88],
+      [34, 76, 40, 84],
+      [66, 76, 60, 84],
+      [22, 90, 78, 90],
+    ],
+  },
+  规: {
+    w: 0.8,
+    s: [
+      // 夫 (left): two bars, long 撇 through both, short 捺
+      [10, 22, 44, 22],
+      [6, 40, 48, 40],
+      [30, 6, 26, 40, 8, 78],
+      [28, 46, 44, 64],
+      // 见 (right): open-bottom frame, inner 撇 leg, 竖弯钩 leg
+      [56, 14, 56, 54],
+      [56, 14, 90, 14, 90, 54],
+      [68, 20, 63, 48, 50, 82],
+      [80, 36, 80, 66, 85, 76, 93, 74, 96, 62],
+    ],
+  },
 };
 
 /** simplified/traditional conveniences → authored key */

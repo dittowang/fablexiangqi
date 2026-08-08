@@ -18,7 +18,9 @@
  * in-world or naming the period fiction — board plaques, the move record
  * notation, the faction stamps 漢/楚, result cards 勝/敗 — uses
  * traditional forms; interactive modern-UI verbs (悔棋/提示/复盘/新局)
- * use simplified. 汉 must never appear on screen alongside 漢.
+ * use simplified. 汉 must never appear on screen alongside 漢 — sole
+ * exception: the menu title 《楚汉争霸》 uses the player-chosen simplified
+ * 汉, and the menu screen shows no traditional 漢 beside it.
  */
 import { bus } from '../core/events';
 import {
@@ -836,10 +838,11 @@ export class Hud {
       ctx.lineWidth = inset < 8 * u ? 2.2 * u : 1.2 * u;
       ctx.stroke();
     }
-    // title 楚河汉界 in gold
+    // title 《楚汉争霸》 in gold — player-chosen; 汉 stays in the simplified
+    // form the player typed (title register is exempt from the 漢-only law)
     const ts = 108 * u;
     let tx = px + (pw - ts * 4 - ts * 0.18 * 3) / 2;
-    const chars = '楚河漢界';
+    const chars = '楚汉争霸';
     let ci = 0;
     for (const ch of chars) {
       drawGlyph(ctx, ch, tx, py + (ph - ts) / 2, ts, {
