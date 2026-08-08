@@ -217,6 +217,11 @@ const RAW: Record<string, RawGlyph> = {
       [74, 16, 74, 92],
     ],
   },
+  // NOTE: drawn in the simplified 将 structure (丬+夕+寸) — a real hanzi
+  // that reads cleanly at every size. A traditional 爿-radical redraw was
+  // attempted and reverted: at seal weight the bed-frame rungs box up and
+  // stop reading as 爿 (audit shots/tick/jiang.png). Register variance with
+  // neighbouring traditional forms (漢勝) is accepted and documented.
   將: {
     w: 0.8,
     s: [

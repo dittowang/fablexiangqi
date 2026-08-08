@@ -697,6 +697,9 @@ export class CaptureSequence {
     this.u.built.root.position.copy(this.T);
     this.u.piece.x = this.toX;
     this.u.piece.y = this.toY;
+    // the physical park moment — move:animEnd may already have fired at
+    // releaseK; audio lands the knock here so it matches the visual stop
+    bus.emit('unit:parked', { pieceId: this.u.piece.id });
     this.u.yawTarget = restYaw(this.u.piece.side);
     const id = String(this.u.piece.id);
     if (this.u.animKind !== 'none' && this.u.animKind !== 'trebuchet')

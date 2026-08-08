@@ -138,9 +138,21 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
     }),
   );
 
+  /** trebuchet captures: move:animEnd fires at ~60% of the machine's
+   *  walk-on, so the knock waits for the physical unit:parked instead */
+  let parkKnock: { pieceId: number; type: PieceType } | null = null;
+
   un.push(
     bus.on('move:made', ({ move, piece, captured }) => {
+      // a stale deferred knock (lost park event) fires before the next move
+      if (parkKnock) {
+        fire('piece-land', { mass: MASS[parkKnock.type] });
+        parkKnock = null;
+      }
       pendingLand.set(`${move.from}-${move.to}`, piece.type);
+      if (captured && piece.type === PieceType.Cannon) {
+        parkKnock = { pieceId: piece.id, type: piece.type };
+      }
       if (captured) aliveCount = Math.max(2, aliveCount - 1);
       underscore.setIntensity(materialIntensity(aliveCount));
     }),
@@ -151,7 +163,17 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
       const key = `${move.from}-${move.to}`;
       const type = pendingLand.get(key) ?? PieceType.Soldier;
       pendingLand.delete(key);
+      if (parkKnock && type === PieceType.Cannon) return; // knock at park
       fire('piece-land', { mass: MASS[type] });
+    }),
+  );
+
+  un.push(
+    bus.on('unit:parked', ({ pieceId }) => {
+      if (parkKnock && parkKnock.pieceId === pieceId) {
+        fire('piece-land', { mass: MASS[parkKnock.type] });
+        parkKnock = null;
+      }
     }),
   );
 

@@ -72,6 +72,9 @@ export interface EventMap {
   'unit:moveLoop': { pieceId: number; kind: 'hoof' | 'rumble'; on: boolean };
   'cannon:fire': { from: number; to: number };
   'cannon:impact': { square: number };
+  /** a choreographed sequence's mover physically parked on its square —
+   *  fires AFTER move:animEnd for long trebuchet walk-ons (audio knocks) */
+  'unit:parked': { pieceId: number };
 }
 
 export type EventKey = keyof EventMap;

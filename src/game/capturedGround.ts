@@ -22,7 +22,9 @@ const FLOOR_Y = -1.11;
 /** resting surface for the fallen — top of the upper slab */
 export const GROUND_TOP_Y = -0.79;
 /** first (innermost) body row distance from board center, world X */
-export const GROUND_ROW0_X = 6.05;
+// pulled toward the table (was 6.05): at the default camera the right
+// dais's outer rows projected under the HUD move-record scroll
+export const GROUND_ROW0_X = 5.55;
 /** rows grow OUTWARD, away from the table */
 export const GROUND_ROW_DX = 0.5;
 export const GROUND_COL_DZ = 0.5;
