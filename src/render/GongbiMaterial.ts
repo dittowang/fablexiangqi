@@ -37,7 +37,15 @@ import { hexToRgb01 } from '../core/palette';
 const shared = {
   uLightDir: { value: new THREE.Vector3(0.45, 0.8, 0.35).normalize() },
   uTime: { value: 0 },
+  /** key-light tint — LightRig drives this toward 月白 in the endgame so
+   *  units join the scene-wide dusk grade (white during the day) */
+  uKeyTint: { value: new THREE.Color(1, 1, 1) },
 };
+
+/** scene-wide key tint on every gongbi material (endgame 月白 dusk) */
+export function setKeyLightColor(c: THREE.Color): void {
+  shared.uKeyTint.value.copy(c);
+}
 
 export function setKeyLight(dir: THREE.Vector3): void {
   shared.uLightDir.value.copy(dir).normalize();
@@ -95,6 +103,7 @@ uniform float uWrap;        // lambert wrap (pigment softness)
 uniform float uGoldRim;     // 0..1 rim strength
 uniform vec3 uGoldColor;
 uniform float uTime;
+uniform vec3 uKeyTint;   // scene-wide key tint (endgame dusk)
 uniform float uShadowWash;  // how deep a full shadow pushes N·L down the ramp
 uniform float uSilkStrength; // silkInShadow * 0.14 (family-authored)
 uniform vec3 uSilkColor;    // aged silk ground 绢
@@ -184,6 +193,7 @@ void main() {
   float lightFace = smoothstep(0.15, 0.7, raw * 0.5 + 0.5);
   col = mix(col, uGoldColor, fres * lightFace * uGoldRim * 0.55);
 
+  col *= uKeyTint; // scene-wide key tint (endgame 月白 dusk; white by day)
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -210,6 +220,7 @@ export function makeGongbiMaterial(
     ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
     uLightDir: shared.uLightDir,
     uTime: shared.uTime,
+    uKeyTint: shared.uKeyTint,
     uBands: { value: bands },
     uThresholds: { value: new THREE.Vector3(...ramp.thresholds) },
     uWrap: { value: opts.wrap ?? 0.35 },

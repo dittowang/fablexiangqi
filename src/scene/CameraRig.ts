@@ -145,9 +145,17 @@ export class CameraRig {
     this.apply();
   }
 
+  /** monotonically-increasing count of user inputs — guided sweeps (intro,
+   *  finale) yield to the player the moment this advances */
+  private userInputCounter = 0;
+  userInputCount(): number {
+    return this.userInputCounter;
+  }
+
   /** user orbit input (radians delta) */
   orbit(dAz: number, dPitch: number): void {
     if (this.locked) return;
+    this.userInputCounter++;
     this.goal.azimuth += dAz;
     this.goal.pitch = THREE.MathUtils.clamp(
       this.goal.pitch + dPitch,
@@ -158,6 +166,7 @@ export class CameraRig {
 
   zoom(factor: number): void {
     if (this.locked) return;
+    this.userInputCounter++;
     this.goal.distance = THREE.MathUtils.clamp(
       this.goal.distance * factor,
       CAMERA.minDistance,

@@ -19,6 +19,8 @@ export interface MountContext {
 /** structural handle onto scene/CameraRig — avoids a core→scene import */
 export interface CameraHandle {
   setPreset(pose: unknown): void;
+  /** advances on every user orbit/zoom; guided sweeps yield when it moves */
+  userInputCount?(): number;
   cutTo(pose: unknown, opts?: { holdS?: number; lock?: boolean }): () => void;
   focusOn(p: { x: number; y: number; z: number }, distance?: number): void;
   pushIn(amount01: number, durS: number): void;

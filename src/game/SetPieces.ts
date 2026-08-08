@@ -260,7 +260,10 @@ export function runIntro(
   }
   const endT = movers.reduce((m, x) => Math.max(m, x.start + x.dur), 0) + 0.45;
 
-  cam?.setLocked(true);
+  // no input lock: the guided sweep yields to the player's first orbit/zoom
+  // (a hard multi-second lock fought the CameraRig watchdog and made the
+  // camera feel dead — playtest feedback)
+  const inputMark = cam?.userInputCount?.() ?? 0;
   cam?.setPreset({ ...INTRO_CAM_FROM, target: { ...INTRO_CAM_FROM.target } });
 
   let t = 0;
@@ -274,13 +277,16 @@ export function runIntro(
     finished = true;
     fxHooks.updaters.delete(update);
     if (snapFormation) units.setPieces(pieces); // snap: positions, yaw, idle, visible
-    cam?.setLocked(false);
-    cam?.setPreset('default');
+    // only steer back to the default read if the player never took over
+    if ((cam?.userInputCount?.() ?? 0) === inputMark) cam?.setPreset('default');
     resolveDone();
   };
 
   const update = (dt: number): void => {
     t += dt;
+
+    // the moment the player orbits/zooms, the guided sweep stands down
+    if (!sweepDone && (cam?.userInputCount?.() ?? 0) !== inputMark) sweepDone = true;
 
     // camera: guided damped sweep low-wide → default whole-board read
     if (!sweepDone) {
@@ -411,7 +417,9 @@ function runVictoryFall(units: UnitManager, winner: Side): Promise<void> {
     all.find((u) => u.piece.alive && u.piece.side === winner && u.piece.type === PieceType.General) ??
     null;
 
-  // slow push toward the losing palace (spring-damped cut, input locked)
+  // slow push toward the losing palace — a guided cut, NOT an input lock:
+  // the player may orbit during the finale (locks past 4s trip the rig
+  // watchdog and read as a dead camera — playtest feedback)
   const gp = loserGen ? loserGen.built.root.position : new THREE.Vector3(0, 0, -3.5);
   const loserSide: Side = winner === RED ? 1 : 0;
   // wide enough that nearby winners stay in frame for the victory ripple,
@@ -422,7 +430,7 @@ function runVictoryFall(units: UnitManager, winner: Side): Promise<void> {
     distance: 9.4,
     target: { x: gp.x, y: 0.45, z: gp.z * 0.74 },
   };
-  const release = cam?.cutTo(pose, { lock: true }) ?? ((): void => {});
+  const release = cam?.cutTo(pose, { lock: false }) ?? ((): void => {});
 
   // the winning army resets to idle so the victory wave can ripple outward
   // (GameController.endPose already flipped them all to victory at once)
@@ -511,10 +519,11 @@ function runDrawBow(units: UnitManager): Promise<void> {
   const gens = allUnits(units).filter(
     (u) => u.piece.alive && u.piece.type === PieceType.General && u.animKind === 'humanoid',
   );
-  // quiet side-on framing, auto-releases
+  // quiet side-on framing, auto-releases; no input lock (short bow, but the
+  // player keeps the camera — consistent with the finale)
   cam?.cutTo(
     { azimuthDeg: 78, pitchDeg: 22, distance: 10.5, target: { x: 0, y: 0.5, z: 0 } },
-    { holdS: BOW.downEndS, lock: true },
+    { holdS: BOW.downEndS, lock: false },
   );
   return new Promise<void>((resolve) => {
     let t = 0;
