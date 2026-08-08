@@ -144,6 +144,97 @@ export function ksPluckBuffer(
 }
 
 /**
+ * Guzheng / guqin string voice for the AUTHORED underscore (underscore.ts).
+ * One note = one cached deterministic buffer:
+ *  - one or two Karplus-Strong strings; the second is detuned ~2 cents
+ *    (independent delay-line length) — the chorus of a paired silk course.
+ *    If rounding would collapse the two lines the note stays single-string
+ *    rather than jumping to an audible quarter-tone detune;
+ *  - a ~3ms bright pick transient (highpassed seeded noise) so every onset
+ *    reads as a plucked attack, never a fade-in;
+ *  - per-pass loop damping tuned so the string rings naturally for `ringS`
+ *    seconds (T60 ≈ 0.85·ringS — guzheng 2.4–4s depending on register),
+ *    shaped by the dual-stage decay of a real plucked string (fast early
+ *    energy loss to ~1/3 over the first half-second, then the slow
+ *    resonant tail), plus a raised-cosine kill in the last 120ms so the
+ *    buffer edge is silent;
+ *  - `bright` 0..1 sets excitation lowpass + pick level: ~0.85 for the
+ *    zheng lead, ~0.3 for the darker octave-low guqin accompaniment.
+ * 滑音 slides and 颤音 vibrato are NOT baked in — underscore.ts automates
+ * the source node's playbackRate, so the same buffer serves plain and
+ * ornamented notes. Normalized to 0.85 peak; musical gain via GainNode.
+ */
+export function zhengNoteBuffer(
+  ctx: BaseAudioContext,
+  freq: number,
+  opts: { seed?: number; bright?: number; strings?: 1 | 2; ringS?: number } = {},
+): AudioBuffer {
+  const bright = opts.bright ?? 0.85;
+  const strings = opts.strings ?? 2;
+  const ringS = opts.ringS ?? Math.min(4, Math.max(2, 1.6 + 500 / freq));
+  const seed = opts.seed ?? 0x92f1;
+  const fq = Math.round(freq * 10) / 10;
+  const key = `zheng-${fq}-${bright}-${strings}-${ringS.toFixed(2)}-${seed}`;
+  return cachedBuffer(ctx, key, () => {
+    const sr = ctx.sampleRate;
+    const len = Math.round(ringS * sr);
+    const buf = ctx.createBuffer(1, len, sr);
+    const out = buf.getChannelData(0);
+    const rng = new Rng((seed + Math.round(fq * 8)) >>> 0);
+    const lpMix = 0.3 + 0.55 * bright;
+    const t60 = ringS * 0.85;
+    const n1 = Math.max(2, Math.round(sr / fq));
+    const n2 = Math.max(2, Math.round(sr / (fq * (1 - 0.0018))));
+    const lens = strings === 2 && n2 !== n1 ? [n1, n2] : [n1];
+    const damp = Math.pow(10, -3 / (fq * t60));
+    for (const N of lens) {
+      const line = new Float32Array(N);
+      let lp = 0;
+      for (let i = 0; i < N; i++) {
+        const x = rng.next() * 2 - 1;
+        lp += lpMix * (x - lp);
+        line[i] = lp;
+      }
+      const amp = lens.length === 2 ? 0.6 : 0.95;
+      for (let n = 0; n < len; n++) {
+        const i = n % N;
+        const v = line[i];
+        out[n] += v * amp;
+        line[i] = damp * 0.5 * (v + line[(i + 1) % N]);
+      }
+    }
+    // dual-stage decay: pluck energy drops fast at first, then the slow
+    // resonant tail carries — the attack/sustain contrast of a real zheng
+    for (let n = 0; n < len; n++) {
+      const t = n / sr;
+      out[n] *= 0.32 + 0.68 * Math.exp(-t * 2.8);
+    }
+    // pick transient: bright noise residue over the first ~3ms
+    const pickLen = Math.min(len, Math.round(0.003 * sr));
+    let lp2 = 0;
+    for (let i = 0; i < pickLen; i++) {
+      const x = rng.next() * 2 - 1;
+      lp2 += 0.35 * (x - lp2);
+      out[i] += (x - lp2) * Math.exp(-i / (0.0009 * sr)) * (0.15 + 0.5 * bright);
+    }
+    // raised-cosine kill over the final 120ms → guaranteed silent edge
+    const killLen = Math.min(len, Math.round(0.12 * sr));
+    for (let i = 0; i < killLen; i++) {
+      const k = (i + 1) / killLen;
+      out[len - 1 - i] *= 0.5 - 0.5 * Math.cos(Math.PI * k);
+    }
+    let peak = 0;
+    for (let n = 0; n < len; n++) {
+      const a = Math.abs(out[n]);
+      if (a > peak) peak = a;
+    }
+    const g = peak > 0 ? 0.85 / peak : 1;
+    for (let n = 0; n < len; n++) out[n] *= g;
+    return buf;
+  });
+}
+
+/**
  * One gallop cycle (0.6s, loopable): 4 hoof strikes, da-da-da-DUM, each a
  * pitch-sliding membrane thump (130→75Hz, exp decay) + a one-pole-lowpassed
  * dirt scuff. Computed in JS so live loop and probe share one waveform.

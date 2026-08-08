@@ -60,8 +60,11 @@ void main() {
   // warm vignette toward the horizon (two feathered warm washes)
   col = mix(mix(uWarm, col, 0.45), col, softBand(1.0 / 6.0, t));
   col = mix(mix(uWarm, col, 0.78), col, softBand(2.0 / 6.0, t));
-  col *= 1.0 - uDim * 0.30;
-  col = mix(col, col * vec3(0.82, 0.88, 1.04), uCool * 0.55);
+  // endgame dusk: the whole sky rotates toward 月白 moonlit blue — a real
+  // hue shift (warm silk's blue channel is ~half its red in linear, so a
+  // near-neutral tint reads as no change at all; rotate hard, keep chroma)
+  col *= 1.0 - uDim * 0.32;
+  col = mix(col, col * vec3(0.44, 0.58, 1.28), uCool * 0.85);
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -72,18 +75,24 @@ void main() {
 // ---------------------------------------------------------------------------
 const RIDGE_VERT = /* glsl */ `
 attribute float aRel;
+attribute float aPull;
 varying float vRel;
+varying float vPull;
 void main() {
   vRel = aRel;
+  vPull = aPull;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 const RIDGE_FRAG = /* glsl */ `
-uniform vec3 uLow;   // base, dissolving into mist
-uniform vec3 uHigh;  // peak mineral pigment
+uniform vec3 uLow;      // base, dissolving into mist
+uniform vec3 uHigh;     // peak mineral pigment
+uniform vec3 uLowPull;  // pulled-flank variants: flanks sweep NEARER the
+uniform vec3 uHighPull; // camera, so their pigment deepens (aerial law)
 uniform float uDim;
 uniform float uCool;
 varying float vRel;
+varying float vPull;
 void main() {
   // mountains carry the mineral pigment; only the lowest fringe dissolves
   // into mist (千里江山 — peaks saturated, bases veiled)
@@ -91,9 +100,11 @@ void main() {
   b = mix(b, 0.62, step(0.15, vRel));
   b = mix(b, 0.85, step(0.42, vRel));
   b = mix(b, 1.0, step(0.72, vRel));
-  vec3 col = mix(uLow, uHigh, b);
-  col *= 1.0 - uDim * 0.28;
-  col = mix(col, col * vec3(0.86, 0.90, 1.05), uCool * 0.5);
+  vec3 col = mix(mix(uLow, uLowPull, vPull), mix(uHigh, uHighPull, vPull), b);
+  // dusk: ridges deepen and settle into the same azurite ladder as the sky
+  // (their mist-dissolved bases carry warm greys — those must rotate too)
+  col *= 1.0 - uDim * 0.36;
+  col = mix(col, col * vec3(0.62, 0.74, 1.24), uCool * 0.75);
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -113,6 +124,7 @@ const MIST_FRAG = /* glsl */ `
 uniform float uTime;
 uniform float uDensity;
 uniform vec3 uColor;
+uniform float uCool;
 varying vec2 vUv;
 void main() {
   float x = vUv.x * 6.2831853;
@@ -121,7 +133,9 @@ void main() {
     + 0.17 * sin(x * 7.0 - uTime * 0.031 + 1.7);
   float vert = smoothstep(0.02, 0.35, vUv.y) * (1.0 - smoothstep(0.55, 0.98, vUv.y));
   float a = clamp(drift, 0.0, 1.0) * vert * uDensity;
-  gl_FragColor = vec4(uColor, a * 0.55);
+  // dusk: warm silk mist cools to pale moon-veil so it stops reading day
+  vec3 col = mix(uColor, uColor * vec3(0.58, 0.68, 1.16), uCool * 0.85);
+  gl_FragColor = vec4(col, a * 0.55);
   #include <colorspace_fragment>
 }
 `;
@@ -146,14 +160,23 @@ varying vec3 vPos;
 void main() {
   float r = length(vPos.xz);
   vec3 col = uNear;                                // quiet shadowed silk floor
-  col = mix(col, uMid, step(20.0, r));
-  col = mix(col, uFar, step(40.0, r));
-  col *= 1.0 - uDim * 0.30;
-  col = mix(col, col * vec3(0.86, 0.90, 1.05), uCool * 0.5);
+  // feathered wash edges — hard step() rings printed as straight band seams
+  // where a low camera sees them edge-on behind the table legs
+  col = mix(col, uMid, smoothstep(16.0, 24.0, r));
+  col = mix(col, uFar, smoothstep(34.0, 46.0, r));
+  col *= 1.0 - uDim * 0.36;
+  col = mix(col, col * vec3(0.55, 0.65, 1.20), uCool * 0.80);
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
 `;
+
+/**
+ * authored flank silhouette for pulled ridge ends, sampled on distance from
+ * the arc end (wt 0 → transition to the far arc, wt 1 → arc tip). Peaks
+ * >1 deliberately crop past the default frame edge; deep saddles dip in.
+ */
+const FLANK_PROFILE = [0.95, 0.9, 0.55, 0.3, 0.7, 1.0, 0.6, 0.32, 0.8, 0.92, 0.98, 1.0];
 
 /** authored ridge silhouette profiles (relative peak heights 0..1) */
 const PROFILES: number[][] = [
@@ -193,19 +216,51 @@ function makeRidgeGeometry(
   azCenter: number,
   azSpan: number,
   baseY: number,
+  flankPull = 0,
 ): THREE.BufferGeometry {
-  const N = 160;
+  const N = 320; // fine enough that pulled flanks read as drawn ridgelines
   const pos = new Float32Array((N + 1) * 2 * 3);
   const rel = new Float32Array((N + 1) * 2);
+  const pull = new Float32Array((N + 1) * 2);
   const idx: number[] = [];
+  const ss = (a: number, b: number, v: number): number => {
+    const u = Math.min(1, Math.max(0, (v - a) / (b - a)));
+    return u * u * (3 - 2 * u);
+  };
   for (let i = 0; i <= N; i++) {
     const t = i / N;
     const az = azCenter - azSpan / 2 + t * azSpan;
-    // taper the ridge ends into the ground
-    const taper = Math.min(1, Math.min(t, 1 - t) * 8);
-    const h = baseY + sampleProfile(profile, t) * height * taper;
-    const x = Math.sin(az) * radius;
-    const z = Math.cos(az) * radius;
+    // taper the ridge ends into the ground — smoothstep, not linear: a
+    // linear ramp printed a ruler-straight top edge (flat diagonal wedge)
+    // where the default camera sees the arc flanks edge-on
+    const taper = ss(0, 1, Math.min(1, Math.min(t, 1 - t) * 8));
+    // horseshoe pull: at a 50° pitch the frame-top rays drop below ground
+    // beyond r≈20, so the FAR ridge keeps its distance behind the board
+    // (az≈180°) while its flanks (az≈±115-137°) sweep inward to ~half
+    // radius AND settle lower — the crest line there rides the default
+    // frusta top corners, so an actual undulating PEAK PROFILE (peaks
+    // cropped, saddles dipping into frame) replaces the straight band edge
+    const m = Math.min(t, 1 - t);
+    const pullEnv = flankPull > 0 ? 1 - ss(0.34, 0.5, m) : 0;
+    // the default frusta corner only sees a ~9° azimuth slice of the
+    // pulled flank (m≈0.30-0.34), so the peak rhythm is authored directly
+    // against arc-end distance: high peaks plug the extreme corner (their
+    // tips crop past the frame edge), saddles dip visibly into frame — a
+    // real mountain silhouette instead of a straight band edge
+    const prof = sampleProfile(profile, t);
+    const wt = Math.min(1, Math.max(0, (0.37 - m) / 0.1));
+    const flankVal = sampleProfile(FLANK_PROFILE, wt);
+    const combined = prof * (1 - pullEnv) + pullEnv * flankVal;
+    // unpulled ridges LOWER their flanks under the pulled range: at full
+    // height their dark fragments read through its saddles as inverted
+    // aerial perspective (dark shapes hanging inside far peaks); at ~35%
+    // they stay a low foothill band beneath it (layering kept at the low
+    // orbit) while sitting below the default frusta corner rays.
+    const sink = flankPull > 0 ? 1 : 0.5 + 0.5 * ss(0.28, 0.48, m);
+    const h = baseY + combined * height * taper * sink * (1 - 0.4 * flankPull * pullEnv);
+    const r = radius * (1 - flankPull * pullEnv);
+    const x = Math.sin(az) * r;
+    const z = Math.cos(az) * r;
     const top = i * 2;
     const bot = i * 2 + 1;
     pos[top * 3] = x;
@@ -216,18 +271,25 @@ function makeRidgeGeometry(
     pos[bot * 3 + 2] = z;
     rel[top] = (h - baseY) / height;
     rel[bot] = 0;
+    pull[top] = pullEnv;
+    pull[bot] = pullEnv;
     if (i < N) idx.push(top, bot, top + 2, bot, bot + 2, top + 2);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('aRel', new THREE.BufferAttribute(rel, 1));
+  geo.setAttribute('aPull', new THREE.BufferAttribute(pull, 1));
   geo.setIndex(idx);
   return geo;
 }
 
 export class Backdrop {
   readonly root = new THREE.Group();
-  private mistUniforms: Array<{ uTime: { value: number }; uDensity: { value: number } }> = [];
+  private mistUniforms: Array<{
+    uTime: { value: number };
+    uDensity: { value: number };
+    uCool: { value: number };
+  }> = [];
   private moodUniforms: Array<{ uDim: { value: number }; uCool: { value: number } }> = [];
   private mistBase = [0.5, 0.65];
 
@@ -287,25 +349,43 @@ export class Backdrop {
     // (not just flank bands) inside the low/OTS frusta, and mountain
     // pigment (not void) into the default camera's top corners.
     const ridgeDefs = [
-      { profile: PROFILES[0], radius: 26, height: 3.0, low: V3(0xc4c4ab), high: V3(AZURITE_PALE) },
-      { profile: PROFILES[1], radius: 19.5, height: 2.6, low: V3(0xa8b3a4), high: V3(AZURITE) },
+      {
+        profile: PROFILES[0],
+        radius: 26,
+        height: 3.0,
+        low: V3(0xc4c4ab),
+        high: V3(AZURITE_PALE),
+        // flanks sweep in to r≈13 with lowered crests so far-range PEAK
+        // PROFILES ride the default camera's top corners (see
+        // makeRidgeGeometry: beyond r≈20 the 50°-pitch frame-top rays are
+        // already underground — distance there can only show a band edge);
+        // pulled sections deepen toward mid-azurite since they sit nearest
+        lowPull: V3(0x93a39c),
+        highPull: new THREE.Color(AZURITE).lerp(V3(AZURITE_DEEP), 0.35),
+        flankPull: 0.5,
+      },
+      { profile: PROFILES[1], radius: 19.5, height: 2.6, low: V3(0xa8b3a4), high: V3(AZURITE), flankPull: 0 },
       {
         profile: PROFILES[2],
         radius: 14,
         height: 2.2,
         low: V3(0x8a9c8e),
         high: new THREE.Color(AZURITE_DEEP).lerp(V3(0x27523f), 0.35),
+        flankPull: 0,
       },
     ];
     for (const def of ridgeDefs) {
+      const d = def as typeof def & { lowPull?: THREE.Color; highPull?: THREE.Color };
       const uniforms = {
         uLow: { value: def.low },
         uHigh: { value: def.high },
+        uLowPull: { value: d.lowPull ?? def.low },
+        uHighPull: { value: d.highPull ?? def.high },
         uDim: { value: 0 },
         uCool: { value: 0 },
       };
       const ridge = new THREE.Mesh(
-        makeRidgeGeometry(def.profile, def.radius, def.height, Math.PI, 4.6, -1.1),
+        makeRidgeGeometry(def.profile, def.radius, def.height, Math.PI, 4.6, -1.1, def.flankPull),
         new THREE.ShaderMaterial({
           name: 'gongbi-ridge',
           vertexShader: RIDGE_VERT,
@@ -330,6 +410,7 @@ export class Backdrop {
         uTime: { value: 0 },
         uDensity: { value: 0.5 },
         uColor: { value: V3(0xe8e0ca) },
+        uCool: { value: 0 },
       };
       const mist = new THREE.Mesh(
         new THREE.CylinderGeometry(def.radius, def.radius, def.h, 96, 1, true),
@@ -354,6 +435,7 @@ export class Backdrop {
   setMood(mist01: number, dim01: number, cool01: number): void {
     for (let i = 0; i < this.mistUniforms.length; i++) {
       this.mistUniforms[i].uDensity.value = this.mistBase[i] * (0.55 + mist01 * 1.05);
+      this.mistUniforms[i].uCool.value = cool01;
     }
     for (const u of this.moodUniforms) {
       u.uDim.value = dim01;

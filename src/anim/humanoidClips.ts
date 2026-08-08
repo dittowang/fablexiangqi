@@ -98,9 +98,14 @@ export const HUMANOID_TUNE = {
     recover: 1.16,
   },
   hit: {
-    duration: 0.78,
-    recoil: 0.44,
-    staggerFrac: 0.17, // pelvis back shift, of legLen
+    // compact ~0.32 s reaction: whip → half-step stagger → caught, then the
+    // death clip chains straight off the stagger apex (choreography's
+    // deathDelayHumanS) — no return-to-neutral tail, the clip clamps on a
+    // slumped pose so a late death start never shows an upright hold
+    duration: 0.6,
+    recoil: 0.62,
+    staggerFrac: 0.28, // pelvis back shift, of legLen — a real half-step
+    armFling: 0.85, // arms thrown wide at the whip, rad
   },
   death: {
     duration: 1.45,
@@ -552,39 +557,61 @@ function cutSpec(m: HumanoidMeasure): ClipSpec {
 
 function hitSpec(m: HumanoidMeasure): ClipSpec {
   const H = HUMANOID_TUNE.hit;
+  const fl = H.armFling;
   const b = basePose();
   const recoil: Pose = mergePose(b, {
-    // torso CRUNCHES around the blow, head snaps, arms fling wide — must
-    // read during the knockback slide at the wide staging camera
-    head: { rot: [-H.recoil * 1.3, 0.08, 0.06] },
-    neck: { rot: [-H.recoil * 0.8, 0.02, 0] },
-    spine2: { rot: [-H.recoil, -0.07, 0.05] },
-    spine1: { rot: [-H.recoil * 0.55, -0.04, 0.03] },
-    pelvis: { rot: [0.06, 0.02, 0.02], pos: [0, -0.03 * m.legLen, -0.05 * m.legLen] },
-    upperArmL: { rot: [-0.6, 0, 0.65] }, // arms jolt out wide
-    upperArmR: { rot: [-0.5, 0, -0.6] },
-    forearmL: { rot: [-0.55, 0, 0] },
-    forearmR: { rot: [-0.6, 0, 0] },
-    prop: { rot: [0.5, 0, 0.3] }, // weapon knocked loose in the grip
+    // torso WHIPS around the blow, head snaps hard, arms fling wide — must
+    // read at the OTS distance, not just the wide staging camera
+    head: { rot: [-H.recoil * 1.3, 0.1, 0.08] },
+    neck: { rot: [-H.recoil * 0.85, 0.02, 0] },
+    spine2: { rot: [-H.recoil, -0.09, 0.07] },
+    spine1: { rot: [-H.recoil * 0.6, -0.05, 0.04] },
+    pelvis: { rot: [0.08, 0.02, 0.02], pos: [0, -0.04 * m.legLen, -0.06 * m.legLen] },
+    upperArmL: { rot: [-0.85, 0, fl] }, // arms jolt out wide
+    upperArmR: { rot: [-0.7, 0, -fl] },
+    forearmL: { rot: [-0.6, 0, 0] },
+    forearmR: { rot: [-0.65, 0, 0] },
+    prop: { rot: [0.7, 0, 0.45] }, // weapon knocked loose in the grip
   });
   const stagger: Pose = mergePose(b, {
-    head: { rot: [-0.12, 0.1, 0.05] },
-    spine2: { rot: [-0.16, -0.06, 0.04] },
-    spine1: { rot: [-0.1, -0.04, 0.02] },
-    pelvis: { pos: [0, -0.05 * m.legLen, -H.staggerFrac * m.legLen] },
-    thighR: { rot: [0.42, -0.04, -0.02] }, // right leg thrown back
-    shinR: { rot: [0.5, 0, 0] },
-    footR: { rot: [-0.2, 0, 0] },
-    thighL: { rot: [-0.2, 0.04, 0.01] },
-    shinL: { rot: [0.28, 0, 0] },
+    // half-step stagger back: rear knee lifts and reaches, arms still flung,
+    // torso stays whipped — the reaction CARRIES instead of easing to rest
+    head: { rot: [-H.recoil * 0.75, 0.12, 0.06] },
+    spine2: { rot: [-H.recoil * 0.65, -0.08, 0.05] },
+    spine1: { rot: [-H.recoil * 0.4, -0.05, 0.03] },
+    pelvis: { rot: [0.06, 0.03, 0.02], pos: [0, -0.06 * m.legLen, -H.staggerFrac * m.legLen] },
+    thighR: { rot: [0.55, -0.05, -0.03] }, // rear leg thrown back, reaching
+    shinR: { rot: [0.75, 0, 0] },
+    footR: { rot: [-0.3, 0, 0] },
+    thighL: { rot: [-0.3, 0.05, 0.01] },
+    shinL: { rot: [0.4, 0, 0] },
+    upperArmL: { rot: [-0.7, 0, fl * 0.85] }, // fling carries through the step
+    upperArmR: { rot: [-0.35, 0, -fl * 0.8] },
+    forearmL: { rot: [-0.4, 0, 0] },
+    forearmR: { rot: [-0.45, 0, 0] },
+    prop: { rot: [0.85, 0, 0.5] },
   });
   const caught: Pose = mergePose(stagger, {
-    pelvis: { pos: [0, -0.075 * m.legLen, -H.staggerFrac * 1.15 * m.legLen] },
-    thighR: { rot: [0.34, -0.04, -0.02] },
-    shinR: { rot: [0.3, 0, 0] },
-    footR: { rot: [0, 0, 0] }, // back foot plants — weight caught
-    spine2: { rot: [-0.06, -0.05, 0.03] },
-    head: { rot: [-0.02, 0.06, 0.03] },
+    pelvis: { rot: [0.1, 0.03, 0.03], pos: [0, -0.1 * m.legLen, -H.staggerFrac * 1.2 * m.legLen] },
+    thighR: { rot: [0.4, -0.05, -0.03] },
+    shinR: { rot: [0.45, 0, 0] },
+    footR: { rot: [0, 0, 0] }, // back foot plants — weight caught, knees soft
+    thighL: { rot: [-0.38, 0.05, 0.01] },
+    shinL: { rot: [0.55, 0, 0] },
+    spine2: { rot: [-H.recoil * 0.35, -0.06, 0.04] },
+    head: { rot: [-H.recoil * 0.4, 0.08, 0.04] },
+    upperArmL: { rot: [-0.45, 0, fl * 0.6] },
+    upperArmR: { rot: [-0.2, 0, -fl * 0.55] },
+  });
+  // final key: a sagging slump, NOT neutral — the clip clamps here, so if
+  // the death chain is ever late the victim keeps reading as struck
+  const slump: Pose = mergePose(caught, {
+    pelvis: { rot: [0.14, 0.03, 0.03], pos: [0, -0.14 * m.legLen, -H.staggerFrac * 1.2 * m.legLen] },
+    spine1: { rot: [0.1, -0.03, 0.02] }, // torso begins to fold forward
+    spine2: { rot: [0.06, -0.04, 0.03] },
+    head: { rot: [0.05, 0.06, 0.03] },
+    upperArmL: { rot: [-0.2, 0, fl * 0.4] },
+    upperArmR: { rot: [-0.05, 0, -fl * 0.35] },
   });
   const start = mergePose(b, { pelvis: { rot: [0.02, 0.02, 0.018], pos: [0, 0, 0] } });
   return {
@@ -593,10 +620,10 @@ function hitSpec(m: HumanoidMeasure): ClipSpec {
     loop: false,
     keys: [
       { t: 0, pose: start },
-      { t: 0.07, pose: recoil, ease: 'snapOut' }, // sharp — impact is instant
-      { t: 0.24, pose: stagger, ease: 'easeOut' },
-      { t: 0.34, pose: caught, ease: 'snapIn' }, // weight lands on back foot
-      { t: H.duration, pose: start, ease: 'easeInOut' },
+      { t: 0.09, pose: recoil, ease: 'snapOut' }, // sharp — impact is instant
+      { t: 0.2, pose: stagger, ease: 'easeOut' }, // half-step back
+      { t: 0.3, pose: caught, ease: 'snapIn' }, // weight lands on back foot
+      { t: H.duration, pose: slump, ease: 'easeOut' }, // sag — never upright
     ],
   };
 }

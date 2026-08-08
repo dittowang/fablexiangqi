@@ -103,6 +103,21 @@ export const CAMERA = {
   /** spring-damper stiffness/damping for orbit smoothing */
   stiffness: 42,
   damping: 11.8,
+  /** drag feel: degrees of azimuth per full canvas-width drag (half-screen
+   *  drag ≈ 120°) and degrees of pitch per full canvas-height drag */
+  orbitDegPerScreenX: 240,
+  orbitDegPerScreenY: 110,
+  /** on release, recent drag velocity coasts this many extra seconds */
+  flickCoastS: 0.12,
+  /** cap on the coast nudge (radians) — synthetic/very fast flicks stay sane */
+  flickMaxRad: 0.35,
+  /** wheel zoom: distance ×= exp(deltaY · zoomExp); one 100-step mouse notch
+   *  ≈ ×1.13. deltaY clamped to ±zoomMaxStep so momentum-scroll trackpad
+   *  bursts can't teleport the dolly */
+  zoomExp: 0.0012,
+  zoomMaxStep: 240,
+  /** input-lock watchdog: any lock older than this auto-releases */
+  lockWatchdogS: 4,
 };
 
 export const INTRO = {

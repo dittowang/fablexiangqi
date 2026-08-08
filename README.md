@@ -41,6 +41,10 @@ adaptive pixel-ratio keeps frame time under budget elsewhere).
   新局 new game · 音 sound.
 - **Move record** — the right-hand scroll is a traditional 棋谱 in seal
   script (red uses Chinese numerals, black uses Arabic, 進/退/平 notation).
+- **Captured pieces** — the fallen leave the board entirely: after the
+  capture plays out, each body is laid on one of two low stone grounds
+  beside the table (Han's dead on the right, Chu's on the left), in its
+  death pose, in neat rows. Takeback returns the fallen to the board.
 - **Review** — after any game ends, step through the match; the engine
   annotates each move (妙 strong / 缓 inaccuracy / 失 blunder) and paints its
   preferred line as brush-stroke arrows.

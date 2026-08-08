@@ -31,14 +31,18 @@
  * is appended to a 200-entry ring buffer published as
  * __fx.debug.audioLog = Array<{ t, cue }>, and __fx.debug.audioEmit(key,
  * payload) re-emits a bus event so capture scenarios can drive this wiring
- * headlessly. Both are verification hooks only.
+ * headlessly. Music marks in the same log: 'music:on' / 'music:off' /
+ * 'music:phase:<phase>'. Two more music hooks: __fx.debug.musicState()
+ * (live Underscore player state) and __fx.debug.musicRender(opts)
+ * (offline PCM16 render of the authored score — see underscore.ts and
+ * tools/scenarios/music-verify.mjs). All verification hooks only.
  */
 import { clock } from '../core/clock';
 import { bus, type EventKey, type EventMap } from '../core/events';
 import { Rng } from '../core/rng';
 import { PieceType, RED } from '../core/types';
 import type { AudioEngine } from './AudioEngine';
-import type { Underscore } from './underscore';
+import { renderUnderscoreOffline, type Underscore } from './underscore';
 
 /** unit:footfall kind → cue name */
 const FOOTFALL_CUE: Record<EventMap['unit:footfall']['kind'], string> = {
@@ -89,6 +93,11 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
     if (w.__fx && w.__fx.debug['audioLog'] !== audioLog) {
       w.__fx.debug['audioLog'] = audioLog;
       w.__fx.debug['audioEmit'] = audioEmit;
+      // music verification hooks: live player state + offline score renderer
+      w.__fx.debug['musicState'] = (): Record<string, unknown> => underscore.debugState();
+      w.__fx.debug['musicRender'] = (
+        opts: Parameters<typeof renderUnderscoreOffline>[0],
+      ): ReturnType<typeof renderUnderscoreOffline> => renderUnderscoreOffline(opts);
     }
   }
   /** log the intent (works headless, pre-unlock, muted) then play it */
@@ -121,6 +130,7 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
       engine.stopAmbient('heartbeat');
       engine.stopAmbient('march');
       underscore.setIntensity(1);
+      logMark('music:on'); // intent — actual start needs an unlocked context
       const ctx = engine.context;
       const dest = engine.musicDest;
       if (ctx && dest && !underscore.running && !engine.isMuted) underscore.start(ctx, dest);
@@ -223,6 +233,7 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
 
   un.push(
     bus.on('game:end', ({ result }) => {
+      logMark('music:off');
       underscore.stop(0.9);
       inEndgame = false;
       logMark('heartbeat:off');
@@ -235,7 +246,8 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
 
   un.push(
     bus.on('game:phase', ({ phase }) => {
-      underscore.setPhase(phase);
+      logMark(`music:phase:${phase}`);
+      underscore.setPhase(phase); // endgame → 羽 elegy set at the next bar line
       // wave-2 endgame cadence: sparse heartbeat bed until game:end
       const wantHeartbeat = phase === 'endgame';
       if (wantHeartbeat !== inEndgame) {
@@ -254,7 +266,10 @@ export function wireAudio(engine: AudioEngine, underscore: Underscore): AudioWir
       else {
         const ctx = engine.context;
         const dest = engine.musicDest;
-        if (ctx && dest && !underscore.running) underscore.start(ctx, dest);
+        if (ctx && dest && !underscore.running) {
+          logMark('music:on');
+          underscore.start(ctx, dest);
+        }
         if (inEndgame) engine.startAmbient('heartbeat'); // resume the bed
       }
     }),

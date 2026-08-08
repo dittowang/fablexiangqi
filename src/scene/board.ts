@@ -56,6 +56,9 @@ const WATER_Y = -0.046;
 
 type MarkStyle = 'move' | 'capture';
 
+/** scratch color for the mood grade (avoids per-frame allocation) */
+const _gradeTint = new THREE.Color();
+
 // ---------------------------------------------------------------------------
 // silk canvas texture — fine weave + aged mottling + wash stains + painted
 // 炮位/兵位 corner brackets, generated with seeded visualRng
@@ -289,14 +292,19 @@ void main() {
              + smoothstep(0.055, 0.02, abs(rN - 0.72))
              + smoothstep(0.055, 0.02, abs(rN - 0.90));
   float rim = smoothstep(0.965, 0.995, rN);
-  vec3 col = mix(base, uColLine, clamp(arcs, 0.0, 1.0) * 0.5);
+  // pale 水纹 lines lose contrast under moonlight (they were the loudest
+  // sparkle left in the dusk frame)
+  vec3 col = mix(base, uColLine, clamp(arcs, 0.0, 1.0) * (0.5 - 0.22 * uCool));
   col = mix(col, uColDeep, rim * 0.85);
   col = mix(col, uColDeep, (1.0 - found) * 0.55); // sliver gaps read as depth
 
   // endgame moonlight: stay in the same value ladder as the silk field —
-  // hue holds (azurite/malachite already cool), value dims with the board
-  col *= 1.0 - uDim * 0.30;
-  col = mix(col, col * vec3(0.86, 0.92, 1.10), uCool * 0.5);
+  // hue holds (azurite/malachite already cool), but the channel must SINK
+  // with the dusk: value drops harder and the fans settle toward the deep
+  // head-azurite so the river stops being the loudest saturation in frame
+  col = mix(col, uColDeep, uCool * 0.40);
+  col *= 1.0 - uDim * 0.50;
+  col = mix(col, col * vec3(0.78, 0.88, 1.14), uCool * 0.6);
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }
@@ -422,6 +430,20 @@ export class BoardObject {
   };
 
   private goldMat: THREE.ShaderMaterial;
+  /**
+   * gongbi band materials owned by the board (rim/apron timber, river-bank
+   * stone, gold inlay) whose uBands get the endgame mood grade. Without
+   * this the dusk shift stopped at the silk field edge and the frame read
+   * as a swapped board mat on a daytime table. Hue-shifts toward azurite
+   * 月白 — never a plain darken/desaturate.
+   */
+  private graded: Array<{
+    bands: THREE.Color[];
+    base: THREE.Color[];
+    coolMul: [number, number, number];
+    coolK: number;
+    dimK: number;
+  }> = [];
   private moveGeo: THREE.BufferGeometry;
   private capGeo: THREE.BufferGeometry;
   private movePool: THREE.Mesh[] = [];
@@ -439,6 +461,8 @@ export class BoardObject {
     // pressed gold leaf: keep the top faces in the true 泥金 band (0xc9a227),
     // saving the pale band for rim glints — gold, not yellow paint
     (this.goldMat.uniforms.uThresholds.value as THREE.Vector3).set(0.9, 0.5, 0.22);
+    // gold cools only mildly at dusk — moon glints stay metal, not paint
+    this.registerGraded(this.goldMat, [0.78, 0.84, 1.08], 0.7, 0.22);
     this.buildTable();
     this.buildField();
     this.buildRiver();
@@ -459,8 +483,23 @@ export class BoardObject {
 
   // --- construction -------------------------------------------------------
 
+  /** snapshot a gongbi material's authored bands and enroll it in the grade */
+  private registerGraded(
+    mat: THREE.ShaderMaterial,
+    coolMul: [number, number, number],
+    coolK: number,
+    dimK: number,
+  ): void {
+    const bands = mat.uniforms.uBands.value as THREE.Color[];
+    this.graded.push({ bands, base: bands.map((c) => c.clone()), coolMul, coolK, dimK });
+  }
+
   private buildTable(): void {
     const timber = makeGongbiMaterial('timber');
+    // the dusk grade must not stop at the silk field edge: the rim + apron
+    // timber follows the same 月白 hue rotation (warm lacquer → moonlit
+    // umber-slate, chroma kept)
+    this.registerGraded(timber, [0.44, 0.6, 1.1], 0.85, 0.3);
 
     // beveled rim frame around the inset silk panel
     const rimShape = new THREE.Shape();
@@ -588,6 +627,7 @@ export class BoardObject {
 
   private buildRiver(): void {
     const stone = makeGongbiMaterial('stone');
+    this.registerGraded(stone, [0.55, 0.65, 1.18], 0.85, 0.3);
     const g: THREE.BufferGeometry[] = [];
     const LX = 3.93; // side-bank ledge x half-span
     for (const s of [-1, 1]) {
@@ -783,6 +823,25 @@ export class BoardObject {
     this.silkUniforms.uDim.value = dim01;
     this.waterUniforms.uCool.value = cool01;
     this.waterUniforms.uDim.value = dim01;
+    // grade the whole table object, not just the playfield: rim/apron
+    // timber, river-bank stone and gold inlay hue-shift toward azurite
+    // 月白 (bands are linear-space Colors, so this multiply is exactly the
+    // shader-side tint the silk field applies)
+    for (const g of this.graded) {
+      const k = cool01 * g.coolK;
+      const v = 1 - dim01 * g.dimK;
+      for (let i = 0; i < g.bands.length; i++) {
+        g.bands[i]
+          .copy(g.base[i])
+          .multiply(
+            _gradeTint.setRGB(
+              (1 + (g.coolMul[0] - 1) * k) * v,
+              (1 + (g.coolMul[1] - 1) * k) * v,
+              (1 + (g.coolMul[2] - 1) * k) * v,
+            ),
+          );
+      }
+    }
   }
 
   update(dt: number): void {

@@ -118,7 +118,7 @@ function buildFakeGame(script: ScriptMove[], evals: (i: number) => number): Fake
 // glyph sheet
 // ---------------------------------------------------------------------------
 
-function renderGlyphSheet(canvas: HTMLCanvasElement, page: number, cols = 10, only = ''): void {
+function renderGlyphSheet(canvas: HTMLCanvasElement, page: number, cols = 3, only = ''): void {
   const dpr = Math.min(devicePixelRatio || 1, 2.5);
   canvas.style.width = '100%';
   canvas.style.height = '100%';
@@ -132,38 +132,48 @@ function renderGlyphSheet(canvas: HTMLCanvasElement, page: number, cols = 10, on
   ctx.fillStyle = '#efe6d2';
   ctx.fillRect(0, 0, W, H);
 
+  // audit layout: every registry glyph, authored version DIRECTLY beside a
+  // same-size system-font reference so structure can be compared stroke by
+  // stroke. cols = pairs per row.
   const keys = only ? [...only].filter((k) => k.trim()) : glyphKeys();
-  const cellTarget = cols >= 8 ? 150 : (H - 20) / Math.ceil(keys.length / cols || 1);
-  const rowsPerPage = Math.max(1, Math.floor((H - 20) / cellTarget));
-  const perPage = cols * rowsPerPage;
-  const slice = keys.slice(page * perPage, (page + 1) * perPage);
   const cellW = (W - 30) / cols;
-  const cellH = (H - 20) / rowsPerPage;
-  const size = Math.min(cellW - 12, cellH - 44);
+  const size = Math.min((cellW - 36) / 2, cols <= 2 ? 400 : 220);
+  const cellH = size + 34;
+  const rowsPerPage = Math.max(1, Math.floor((H - 30) / cellH));
+  const perPage = cols * rowsPerPage;
+  const pages = Math.ceil(keys.length / perPage);
+  const slice = keys.slice(page * perPage, (page + 1) * perPage);
 
   for (let i = 0; i < slice.length; i++) {
     const key = slice[i];
     const cx = 15 + (i % cols) * cellW;
-    const cy = 10 + Math.floor(i / cols) * cellH;
-    // faint cell frame + box guide
-    ctx.strokeStyle = 'rgba(107,95,80,0.25)';
+    const cy = 12 + Math.floor(i / cols) * cellH;
+    // faint cell frame + divider between authored and reference
+    ctx.strokeStyle = 'rgba(107,95,80,0.3)';
     ctx.lineWidth = 1;
     ctx.strokeRect(cx + 2, cy + 2, cellW - 6, cellH - 6);
-    drawGlyph(ctx, key, cx + (cellW - size) / 2, cy + 6, size, {
+    ctx.beginPath();
+    ctx.moveTo(cx + 14 + size + 4, cy + 8);
+    ctx.lineTo(cx + 14 + size + 4, cy + cellH - 8);
+    ctx.stroke();
+    // authored (left, ink)
+    drawGlyph(ctx, key, cx + 10, cy + 6, size, {
       color: '#1a1410',
       jitterSeed: 3,
     });
-    // debug-only reference: system font rendering of the same char
-    ctx.fillStyle = 'rgba(110,32,24,0.85)';
-    ctx.font = `${Math.max(24, Math.round(cellH * 0.2))}px serif`;
+    // debug-only reference: system font at the SAME size (right, red)
+    ctx.fillStyle = 'rgba(110,32,24,0.9)';
+    ctx.font = `${Math.round(size * 0.92)}px "Songti SC", "STSong", serif`;
     ctx.textAlign = 'center';
-    ctx.fillText(key, cx + cellW / 2, cy + cellH - 12);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(key, cx + 14 + size + 8 + size / 2, cy + 6 + size * 0.54);
+    ctx.textBaseline = 'alphabetic';
   }
   ctx.fillStyle = 'rgba(26,20,16,0.6)';
   ctx.font = '13px monospace';
   ctx.textAlign = 'left';
   ctx.fillText(
-    `seal glyph sheet — page ${page} — ${keys.length} glyphs (small red = system reference)`,
+    `seal glyph audit — page ${page + 1}/${pages} — ${keys.length} glyphs (ink = authored, red = system reference)`,
     16,
     H - 6,
   );
@@ -186,7 +196,7 @@ export function mount(_ctx: MountContext): void {
 
   if (screen === 'glyphs') {
     const page = parseInt(params.get('page') ?? '0', 10);
-    const cols = parseInt(params.get('cols') ?? '10', 10);
+    const cols = parseInt(params.get('cols') ?? '3', 10);
     const only = params.get('only') ?? '';
     const paint = (): void => renderGlyphSheet(canvas, page, cols, only);
     fxHooks.updaters.add(paint);

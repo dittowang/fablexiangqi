@@ -48,7 +48,11 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xbfb49a);
 
 const rig = new CameraRig(innerWidth / innerHeight);
-rig.attachInput(renderer.domElement);
+rig.attachInput(renderer.domElement, {
+  // dblclick-to-reset only when the dblclick hit nothing: a board square
+  // keeps meaning select, a HUD control keeps its action
+  hitTest: (x, y) => (hud?.hitTest(x, y) ?? null) !== null || squareAt(x, y) !== null,
+});
 
 const params = new URLSearchParams(location.search);
 const DEBUG_STAGES = ['gallery', 'anim', 'hud', 'audio', 'render'] as const;

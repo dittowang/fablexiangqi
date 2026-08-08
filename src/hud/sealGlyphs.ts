@@ -403,25 +403,26 @@ const RAW: Record<string, RawGlyph> = {
 
   // ----- river / armies 楚 河 漢 界 汉 -----
   楚: {
-    w: 0.78,
+    w: 0.66,
     s: [
-      // 林 (short calm diagonals so the top cannot read as 大大)
-      [25, 8, 25, 40],
-      [8, 18, 42, 18],
-      [22, 24, 14, 35],
-      [28, 24, 36, 35],
-      [72, 8, 72, 40],
-      [55, 18, 90, 18],
-      [69, 24, 61, 35],
-      [75, 24, 83, 35],
-      // 疋 — 横, 竖 with up-tick foot, then the 撇/捺 pair crossing like 人
-      // (捺 launches from the 撇's midpoint, NOT from the baseline, so the
-      // foot can never read as the flaring dots of 火)
-      [30, 50, 68, 50],
-      [38, 50, 38, 84],
-      [38, 84, 50, 79],
-      [61, 52, 54, 63, 45, 72],
-      [53, 64, 68, 75, 91, 83],
+      // 林 — each 木: 横, 竖, then 撇/捺 sweeping from the bar junction,
+      // LONGER than the vertical's tail so the unit reads 木 (not 未/术)
+      // even at plaque stroke weight
+      [10, 15, 42, 15],
+      [26, 4, 26, 36],
+      [26, 16, 11, 34],
+      [26, 16, 41, 32],
+      [56, 15, 88, 15],
+      [72, 4, 72, 36],
+      [72, 16, 57, 34],
+      [72, 16, 87, 32],
+      // 疋 (as in 定/是 feet) — 横; 竖 dropping from its left third with an
+      // up-flick 提; 撇 from the bar curving down-left; long 捺 launching
+      // from the 撇's midpoint down-right to the corner
+      [30, 46, 64, 46],
+      [36, 46, 36, 87, 53, 79],
+      [62, 46, 55, 60, 46, 70],
+      [54, 58, 72, 71, 93, 85],
     ],
   },
   河: [
@@ -595,16 +596,16 @@ const RAW: Record<string, RawGlyph> = {
       [26, 8, 26, 88],
       [12, 26, 18, 40],
       [40, 24, 35, 38],
-      // 每
-      [58, 6, 46, 16],
+      // 每 = 𠂉 over 母 — NOTHING protrudes below 母's bottom bar
+      [60, 6, 48, 16],
       [46, 18, 90, 18],
-      [52, 28, 47, 64],
-      [47, 64, 89, 64],
-      [52, 28, 86, 28, 82, 64],
-      [49, 46, 87, 46],
-      [64, 34, 66, 42],
-      [68, 52, 70, 60],
-      [66, 64, 66, 78],
+      // 母: 竖折 (left side leaning in, then bottom bar), 横折 (top bar,
+      // right side down to the bottom), long crossing 横, two inner dots
+      [54, 28, 48, 64, 90, 64],
+      [54, 28, 86, 28, 83, 64],
+      [43, 46, 93, 46],
+      [64, 34, 67, 41],
+      [67, 52, 70, 59],
     ],
   },
   棋: {
@@ -806,17 +807,19 @@ const RAW: Record<string, RawGlyph> = {
   毙: {
     w: 0.74,
     s: [
-      // 比 (top): left 横+竖 with upturned foot, right 撇 + 竖弯钩
-      [12, 18, 34, 18],
-      [24, 4, 24, 26, 34, 28],
-      [72, 6, 60, 16],
-      [62, 4, 62, 22, 72, 29, 86, 26],
+      // 比 (top): both units share the baseline y=30. Left = 横 crossing the
+      // 竖 mid-height, foot flicking up-right (竖提). Right = short 撇 off
+      // the 竖弯钩, which bends right ALONG the baseline and hooks up.
+      [10, 14, 32, 14],
+      [22, 3, 22, 30, 37, 24],
+      [67, 3, 55, 12],
+      [58, 3, 58, 20, 64, 28, 80, 29, 88, 21],
       // 死 (bottom, compressed)
-      [8, 38, 90, 38],
-      [36, 38, 30, 58, 16, 76],
-      [38, 46, 56, 46, 42, 62, 28, 70],
-      [62, 38, 62, 68, 72, 76, 84, 76, 90, 68],
-      [74, 46, 58, 58],
+      [8, 42, 90, 42],
+      [36, 42, 29, 61, 15, 79],
+      [38, 50, 55, 50, 41, 65, 28, 73],
+      [61, 42, 61, 71, 70, 79, 84, 79, 90, 69],
+      [73, 50, 58, 63],
     ],
   },
   困: [

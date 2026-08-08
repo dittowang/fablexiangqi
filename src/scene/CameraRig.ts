@@ -6,7 +6,8 @@
  * core and the public API stay stable.
  */
 import * as THREE from 'three';
-import { CAMERA } from '../core/config';
+import { CAMERA, boardToWorld } from '../core/config';
+import { bus } from '../core/events';
 import { visualRng } from '../core/rng';
 import type { CameraPose, CameraPreset } from '../core/testApi';
 
@@ -39,6 +40,11 @@ export class CameraRig {
   private vel = { azimuth: 0, pitch: 0, distance: 0, target: new THREE.Vector3() };
   /** while an event cut holds the camera, user input is ignored */
   private locked = false;
+  /** lock watchdog: seconds the current lock has been held; a lock older
+   *  than CAMERA.lockWatchdogS auto-releases — a stuck lock (missed release
+   *  in a set piece / capture cut) must be impossible */
+  private lockAgeS = 0;
+  private lockWarned = false;
   /** previous-pose stack for cutTo/pushPose (spring return, never a hard cut) */
   private poseStack: SpringState[] = [];
   /** pending timed callbacks (cut holds, push-in returns), ticked by update */
@@ -55,6 +61,10 @@ export class CameraRig {
     this.goal = { ...init, target: init.target.clone() };
     this.cur = { ...init, target: init.target.clone() };
     this.apply();
+    // defensive lock release: whatever a set piece / capture cut left behind,
+    // the end of a game or leaving review must always hand input back
+    bus.on('game:end', () => this.setLocked(false));
+    bus.on('ui:exitReview', () => this.setLocked(false));
     // debug hooks for capture choreography verification (__fx.debug.camera)
     if (typeof window !== 'undefined') {
       queueMicrotask(() => {
@@ -69,6 +79,22 @@ export class CameraRig {
           shake: (m: number) => this.shake(m),
           pushPose: () => this.pushPose(),
           popPose: () => this.popPose(),
+          // free-look verification probes
+          pose: () => ({
+            azimuthDeg: this.cur.azimuth / DEG,
+            pitchDeg: this.cur.pitch / DEG,
+            distance: this.cur.distance,
+            goalAzimuthDeg: this.goal.azimuth / DEG,
+            goalPitchDeg: this.goal.pitch / DEG,
+            goalDistance: this.goal.distance,
+            locked: this.locked,
+          }),
+          /** board square → CSS-pixel screen point (for synthetic pointers) */
+          screenOf: (bx: number, by: number) => {
+            const w = boardToWorld(bx, by);
+            const v = new THREE.Vector3(w.x, 0, w.z).project(this.camera);
+            return { x: ((v.x + 1) / 2) * innerWidth, y: ((1 - v.y) / 2) * innerHeight };
+          },
         };
       });
     }
@@ -140,6 +166,10 @@ export class CameraRig {
   }
 
   setLocked(l: boolean): void {
+    if (l && !this.locked) {
+      this.lockAgeS = 0;
+      this.lockWarned = false;
+    }
     this.locked = l;
   }
   isLocked(): boolean {
@@ -171,12 +201,12 @@ export class CameraRig {
   cutTo(pose: CameraPreset | CameraPose, opts: CutOptions = {}): () => void {
     this.pushPose();
     this.setPreset(pose);
-    if (opts.lock) this.locked = true;
+    if (opts.lock) this.setLocked(true);
     let released = false;
     const release = (): void => {
       if (released) return;
       released = true;
-      if (opts.lock) this.locked = false;
+      if (opts.lock) this.setLocked(false);
       this.popPose();
     };
     if (opts.holdS !== undefined) this.timers.push({ t: Math.max(0, opts.holdS), fn: release });
@@ -221,6 +251,21 @@ export class CameraRig {
     if (dt <= 0) {
       this.apply();
       return;
+    }
+    // lock watchdog — a stuck lock must be impossible: any lock held longer
+    // than CAMERA.lockWatchdogS hands input back (framing goals are kept;
+    // a still-running set piece keeps steering, the player just isn't frozen)
+    if (this.locked) {
+      this.lockAgeS += dt;
+      if (this.lockAgeS > CAMERA.lockWatchdogS) {
+        this.locked = false;
+        if (!this.lockWarned) {
+          this.lockWarned = true;
+          console.warn(
+            `[camera] lock watchdog: auto-released an input lock older than ${CAMERA.lockWatchdogS}s`,
+          );
+        }
+      }
     }
     // timed holds/returns
     for (let i = this.timers.length - 1; i >= 0; i--) {
@@ -267,33 +312,95 @@ export class CameraRig {
     this.camera.lookAt(target);
   }
 
-  /** attach pointer/wheel controls to a canvas */
-  attachInput(el: HTMLElement): void {
+  /** attach pointer/wheel/keyboard controls to a canvas */
+  attachInput(el: HTMLElement, opts: AttachInputOpts = {}): void {
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
+    let lastT = 0;
+    // smoothed drag velocity (rad/s) for the release flick
+    let velAz = 0;
+    let velPitch = 0;
+    // screen-relative sensitivity: a full canvas-width drag is always
+    // orbitDegPerScreenX degrees regardless of window size (half-screen ≈ 120°)
+    const radPerPxX = (): number =>
+      (CAMERA.orbitDegPerScreenX * DEG) / Math.max(1, el.clientWidth || innerWidth);
+    const radPerPxY = (): number =>
+      (CAMERA.orbitDegPerScreenY * DEG) / Math.max(1, el.clientHeight || innerHeight);
     el.addEventListener('pointerdown', (e) => {
       dragging = true;
       lastX = e.clientX;
       lastY = e.clientY;
+      lastT = e.timeStamp;
+      velAz = velPitch = 0;
       el.setPointerCapture(e.pointerId);
     });
     el.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
+      const dtS = Math.max(0.001, (e.timeStamp - lastT) / 1000);
       lastX = e.clientX;
       lastY = e.clientY;
+      lastT = e.timeStamp;
       // ANY drag orbits — piece selection is a click (≤6px travel, handled
       // in main's pointerup), so plain left-drag is free for the camera.
       // Requiring right/shift-drag made the camera feel locked in playtest.
-      this.orbit(-dx * 0.005, dy * 0.004);
+      const dAz = -dx * radPerPxX();
+      const dPitch = dy * radPerPxY();
+      this.orbit(dAz, dPitch);
+      const blend = Math.min(1, dtS / 0.05);
+      velAz += (dAz / dtS - velAz) * blend;
+      velPitch += (dPitch / dtS - velPitch) * blend;
     });
-    el.addEventListener('pointerup', () => (dragging = false));
+    const endDrag = (e: PointerEvent): void => {
+      if (!dragging) return;
+      dragging = false;
+      // flick inertia: a release right after fast motion coasts a touch
+      // further (goal nudge; the spring turns it into a soft glide-out)
+      if (e.timeStamp - lastT < 90) {
+        const coast = (v: number): number =>
+          THREE.MathUtils.clamp(v * CAMERA.flickCoastS, -CAMERA.flickMaxRad, CAMERA.flickMaxRad);
+        this.orbit(coast(velAz), coast(velPitch));
+      }
+      velAz = velPitch = 0;
+    };
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+    // double-click on EMPTY space (no board square, no HUD control — the
+    // host supplies the hit test) springs back to the default framing;
+    // dblclick on a piece square keeps meaning plain select
+    el.addEventListener('dblclick', (e) => {
+      if (this.locked) return;
+      if (opts.hitTest?.(e.clientX, e.clientY)) return;
+      this.setPreset('default');
+    });
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.zoom(Math.exp(e.deltaY * 0.0012));
+      // normalize: line-mode wheels (Firefox) report ~3 lines per notch;
+      // clamp per-event delta so trackpad momentum bursts can't teleport
+      const raw = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      const d = THREE.MathUtils.clamp(raw, -CAMERA.zoomMaxStep, CAMERA.zoomMaxStep);
+      this.zoom(Math.exp(d * CAMERA.zoomExp));
     }, { passive: false });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
+    // keyboard presets: 1 = default, 2 = low, 3 = top (spring, no cut).
+    // No text inputs exist in the game, but guard anyway.
+    window.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (this.locked) return;
+      if (e.key === '1') this.setPreset('default');
+      else if (e.key === '2') this.setPreset('low');
+      else if (e.key === '3') this.setPreset('top');
+    });
   }
+}
+
+export interface AttachInputOpts {
+  /** returns true when a dblclick at client (x, y) landed on something —
+   *  a board square or HUD control — that must keep its own meaning; the
+   *  reset-to-default only fires when the dblclick hit nothing */
+  hitTest?: (x: number, y: number) => boolean;
 }

@@ -81,9 +81,17 @@ export const CHOREO_TUNE = {
   knockS: 0.36,
   /** victim collapse start after beat 3, seconds (machines / quads) */
   deathDelayS: 0.14,
-  /** humanoid victims play their hit recoil through the knockback slide
-   *  first — the collapse waits so the struck-body reaction is visible */
-  deathDelayHumanS: 0.34,
+  /** humanoid victims: the death clip chains off the hit reaction's stagger
+   *  apex (hit keys: recoil 0.09 / stagger 0.2 / caught 0.3) — the collapse
+   *  must start while the recoil still carries, no upright hold between */
+  deathDelayHumanS: 0.26,
+  /** crossfade INTO the death clip for humanoids — the death clip's first
+   *  keys are near-upright, so a long blend from the staggered hit pose is
+   *  what removes the stand-back-up-then-die beat */
+  deathFadeHumanS: 0.32,
+  /** humanoid death playback rate — compresses the death clip's standing
+   *  flinch preamble so the buckle lands while the stagger still reads */
+  deathRateHuman: 1.4,
   burstDelayS: 0.07,
   /** pigment chips: fewer, larger, harder than wave-1 (see PARTICLE_TUNE) */
   burstSmall: 30,
@@ -106,9 +114,15 @@ export const CHOREO_TUNE = {
     /** big enough to read on the 7-file arc at the wide OTS framing */
     stoneR: 0.13,
     travelDelayS: 0.25,
-    /** post-impact walk-on speed multiplier — the kill is over, don't make
-     *  the audience watch a 2.7 s crawl to the square */
-    travelSpeedMul: 1.9,
+    /** post-impact walk-on speed multiplier — fire-recoil momentum: the
+     *  machine lurches for the square while the victim is still collapsing,
+     *  never a crawl the audience has to sit through */
+    travelSpeedMul: 2.85,
+    /** resolve the move (move:animEnd → HUD row + OTS camera release) once
+     *  the machine is this far through its post-impact travel — the kill is
+     *  long over; the camera's return spring covers the final approach and
+     *  the machine parks as the framing settles home */
+    releaseK: 0.6,
     /** pigment-streak trail: one small chip every N seconds of flight */
     trailEveryS: 0.03,
   },
@@ -639,6 +653,20 @@ export class CaptureSequence {
         const e = marchEase(k);
         this.u.built.root.position.copy(this.F).lerp(this.T, e);
         this.wheelTicker?.travel(e * this.totalDist);
+        // long-arc pacing: resolve the move once the walk-on is mostly done
+        // (kill + collapse are already gated by minCollapseS) — the OTS cut
+        // releases here and its return spring covers the final approach
+        if (
+          !this.resolved &&
+          k >= CHOREO_TUNE.treb.releaseK &&
+          this.beat3Fired &&
+          this.tSinceBeat3 >= CHOREO_TUNE.minCollapseS
+        ) {
+          this.resolved = true;
+          this.u.piece.x = this.toX;
+          this.u.piece.y = this.toY;
+          this.resolve();
+        }
         if (k >= 1) this.arrive();
         break;
       }
@@ -648,12 +676,15 @@ export class CaptureSequence {
         if (
           this.tPhase >= 0.16 &&
           this.beat3Fired &&
-          this.tSinceBeat3 >= CHOREO_TUNE.minCollapseS &&
-          !this.resolved
+          this.tSinceBeat3 >= CHOREO_TUNE.minCollapseS
         ) {
-          this.resolved = true;
+          if (!this.resolved) {
+            this.resolved = true;
+            this.resolve();
+          }
+          // an early-released trebuchet (travel releaseK) still finishes its
+          // walk-on and settles here before the sequence retires
           this.done = true;
-          this.resolve();
         }
         break;
       }
@@ -753,11 +784,15 @@ export class CaptureSequence {
     if (!this.deathStarted && t >= deathDelay) {
       this.deathStarted = true;
       const id = String(this.v.piece.id);
-      if (
-        this.v.animKind === 'humanoid' ||
-        this.v.animKind === 'horse' ||
-        this.v.animKind === 'elephant'
-      ) {
+      if (this.v.animKind === 'humanoid') {
+        // chain the collapse off the hit stagger: long blend + faster rate
+        // so the buckle arrives while the recoil still carries (no upright
+        // neutral beat between reaction and collapse)
+        animationDirector.setState(id, 'death', {
+          fade: CHOREO_TUNE.deathFadeHumanS,
+          timeScale: CHOREO_TUNE.deathRateHuman,
+        });
+      } else if (this.v.animKind === 'horse' || this.v.animKind === 'elephant') {
         animationDirector.setState(id, 'death');
       }
       // machines collapse procedurally (below)
