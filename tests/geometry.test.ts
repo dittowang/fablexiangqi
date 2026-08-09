@@ -26,6 +26,7 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
+  foldedTube,
   loftTube,
   sectionRing,
   stitchRings,
@@ -210,6 +211,51 @@ describe('loftTube winding', () => {
     const down = loftTube([...spine].reverse(), [0.06, 0.1, 0.08], 12);
     expect(signedVolume6(up)).toBeGreaterThan(0);
     expect(signedVolume6(down)).toBeGreaterThan(0);
+  });
+});
+
+describe('foldedTube winding', () => {
+  // The fold reverses the direction of travel mid-stack, which is exactly
+  // the situation where a fixed ring winding could silently invert. It must
+  // not: the rim annulus has to face out of the mouth, the returning inner
+  // wall has to face the axis, and the whole thing has to stay one solid.
+  it('is an outward-facing closed solid with a cuff at the far end', () => {
+    const spine = [
+      new THREE.Vector3(0, 0.6, 0),
+      new THREE.Vector3(0, 0.4, 0),
+      new THREE.Vector3(0, 0.2, 0),
+      new THREE.Vector3(0, 0.1, 0),
+      new THREE.Vector3(0, 0, 0),
+    ];
+    const geo = foldedTube(spine, [0.05, 0.06, 0.08, 0.1, 0.11], 12, { fold: 3 });
+    expectOutwardClosedSolid(geo);
+  });
+
+  it('encloses less than the un-folded tube — the cavity is real', () => {
+    const spine = [
+      new THREE.Vector3(0, 0.4, 0),
+      new THREE.Vector3(0, 0.2, 0),
+      new THREE.Vector3(0, 0.1, 0),
+      new THREE.Vector3(0, 0, 0),
+    ];
+    const rad = [0.05, 0.08, 0.1, 0.11];
+    const solid = signedVolume6(loftTube(spine, rad, 12));
+    const cuffed = signedVolume6(foldedTube(spine, rad, 12, { fold: 3 }));
+    expect(cuffed).toBeGreaterThan(0);
+    expect(cuffed).toBeLessThan(solid);
+  });
+
+  it('stays a closed solid through a bend', () => {
+    const spine = [
+      new THREE.Vector3(0.1, 0.45, 0),
+      new THREE.Vector3(0.16, 0.3, 0.01),
+      new THREE.Vector3(0.19, 0.16, 0.02),
+      new THREE.Vector3(0.2, 0.05, 0.06),
+    ];
+    const geo = foldedTube(spine, [0.05, 0.05, 0.07, 0.09], 12, {
+      fold: 2, lip: 0.9, inner: 0.7, section: [1, 0.95],
+    });
+    expectOutwardClosedSolid(geo);
   });
 });
 

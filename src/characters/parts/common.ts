@@ -560,24 +560,22 @@ function loftStations(
 }
 
 /**
- * Sweep an (optionally elliptical) profile along a poly-line spine with
- * per-station radii — the limb verb. The spine is smoothed with a
- * Catmull-Rom pass so the surface flows CONTINUOUSLY through elbow and
- * knee instead of butting two cones together, and the radius list carries
- * the muscle profile (deltoid swell, elbow pinch, forearm belly, calf).
+ * The ring stack `loftTube` would build, WITHOUT stitching it.
  *
- * Frames are parallel-transported from the first tangent, matching
- * `sweepTube`: for a downward spine the section's `side` axis is world +X
- * and its `front` axis is world +Z.
+ * Exposed because some cloth surfaces are not simple tubes: a sleeve mouth
+ * folds back inside itself, a collar rolls over its own hem. Those want the
+ * loft's spine/radius/section machinery and then a hand-spliced ring order,
+ * which `stitchRings` closes into one watertight shell. Returns the spine
+ * points alongside, because the caller needs them for the end caps.
  */
-export function loftTube(
+export function loftRings(
   spine: THREE.Vector3[],
   radii: number[],
   segments = 12,
   opts: LoftOpts = {},
-): THREE.BufferGeometry {
-  if (spine.length < 2) throw new Error('loftTube: need ≥2 spine points');
-  if (radii.length !== spine.length) throw new Error('loftTube: radii/spine length mismatch');
+): { rings: THREE.Vector3[][]; pts: THREE.Vector3[]; rad: number[] } {
+  if (spine.length < 2) throw new Error('loftRings: need ≥2 spine points');
+  if (radii.length !== spine.length) throw new Error('loftRings: radii/spine length mismatch');
   const sides = Math.max(3, Math.min(32, segments));
   const secIn: [number, number][] = Array.isArray(opts.section?.[0])
     ? (opts.section as [number, number][])
@@ -620,11 +618,81 @@ export function loftTube(
     }
     rings.push(ring);
   }
+  return { rings, pts, rad };
+}
+
+/**
+ * Sweep an (optionally elliptical) profile along a poly-line spine with
+ * per-station radii — the limb verb. The spine is smoothed with a
+ * Catmull-Rom pass so the surface flows CONTINUOUSLY through elbow and
+ * knee instead of butting two cones together, and the radius list carries
+ * the muscle profile (deltoid swell, elbow pinch, forearm belly, calf).
+ *
+ * Frames are parallel-transported from the first tangent, matching
+ * `sweepTube`: for a downward spine the section's `side` axis is world +X
+ * and its `front` axis is world +Z.
+ */
+export function loftTube(
+  spine: THREE.Vector3[],
+  radii: number[],
+  segments = 12,
+  opts: LoftOpts = {},
+): THREE.BufferGeometry {
+  const { rings, pts, rad } = loftRings(spine, radii, segments, opts);
+  const n = pts.length;
   return stitchRings(rings, {
     capStart: (opts.caps ?? true) && rad[0] > 1e-5,
     capEnd: (opts.caps ?? true) && rad[n - 1] > 1e-5,
     startCenter: pts[0],
     endCenter: pts[n - 1],
+  });
+}
+
+export interface FoldOpts extends LoftOpts {
+  /** how many trailing stations the fold-back covers (default 3) */
+  fold?: number;
+  /** inner-wall radius at the rim, fraction of the outer radius */
+  lip?: number;
+  /** inner-wall radius at the deepest point */
+  inner?: number;
+}
+
+/**
+ * A tube whose far end FOLDS BACK INSIDE ITSELF — a sleeve mouth, a rolled
+ * collar, a boot cuff.
+ *
+ * Materials in this project are single-sided, so an open tube is not an
+ * opening: it is a hole in the surface that the inverted-hull outline then
+ * draws a contour around. A garment mouth has to be a real fold — outer
+ * wall, rim annulus, inner wall running back up, closed at the far end — and
+ * that is what turns a capped cloth bag into a cuff you could put an arm
+ * through. The inner rings are the OUTER rings scaled toward the spine, not
+ * a second loft, so their angular phase matches exactly and the rim cannot
+ * come out twisted.
+ */
+export function foldedTube(
+  spine: THREE.Vector3[],
+  radii: number[],
+  segments = 12,
+  opts: FoldOpts = {},
+): THREE.BufferGeometry {
+  const { rings, pts } = loftRings(spine, radii, segments, opts);
+  const n = pts.length;
+  const k = Math.max(2, Math.min(n - 1, opts.fold ?? 3));
+  const lip = opts.lip ?? 0.88;
+  const inner = opts.inner ?? 0.72;
+  const all = [...rings];
+  for (let j = 0; j < k; j++) {
+    const idx = n - 1 - j;
+    const t = j / (k - 1);
+    const sc = lip + (inner - lip) * t;
+    all.push(rings[idx].map((v) => pts[idx].clone().lerp(v, sc)));
+  }
+  return stitchRings(all, {
+    capStart: true,
+    capEnd: true,
+    startCenter: pts[0],
+    endCenter: pts[n - k],
   });
 }
 

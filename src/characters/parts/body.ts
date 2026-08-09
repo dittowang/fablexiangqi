@@ -24,6 +24,7 @@ import type { UnitAssembler } from '../assembler';
 import type { HumanoidRig } from '../rig';
 import {
   authored,
+  foldedTube,
   loftTube,
   mirrorX,
   ribbon,
@@ -448,22 +449,43 @@ export function addArms(
     };
 
     if (opts.wideSleeve) {
-      // hanging wide sleeve (advisors): shoulder → elbow snug, then a
-      // continuous flare that opens past the wrist
-      const sleeve = loftTube(
+      // Hanging wide sleeve 广袖 (civil officials): snug over the deltoid,
+      // then a continuous flare that opens past the wrist and FOLDS BACK
+      // INSIDE at the mouth. The fold is the whole point — a capped loft is
+      // a cloth bag with the hand growing out of the end of it, while a real
+      // cuff opening reads as a garment the arm comes out of, and it is the
+      // one silhouette cue that separates 仕 from every armoured figure at
+      // the gameplay camera.
+      const sleeve = foldedTube(
         [
           sh.clone().addScaledVector(upDir, -rr * 0.28),
           sh.clone().lerp(el, 0.28),
           sh.clone().lerp(el, 0.72),
           el.clone(),
           el.clone().lerp(wr, 0.55),
-          wr.clone().addScaledVector(foreDir, 0.022 * p.height),
+          wr.clone().addScaledVector(foreDir, 0.030 * p.height),
+          wr.clone().addScaledVector(foreDir, 0.070 * p.height),
         ],
-        [rr * 0.96, rr * 1.06, rr * 0.94, rr * 0.96, rr * 1.24, rr * 1.55],
+        [rr * 0.96, rr * 1.06, rr * 0.94, rr * 0.96, rr * 1.14, rr * 1.32, rr * 1.38],
         res.sleeve,
-        { section: [1, 0.95] },
+        { section: [1, 0.92], fold: 3, lip: 0.86, inner: 0.58 },
       );
       asm.organic(army.cloth, sleeve, boneRec, radii);
+      // cuff band 袖缘 — the contrasting facing every 深衣 carries at the
+      // mouth. Itself a folded band (constant-scale return wall), because an
+      // open ring is a hole and a capped one would seal the sleeve shut.
+      const cuff = foldedTube(
+        [
+          wr.clone().addScaledVector(foreDir, 0.010 * p.height),
+          wr.clone().addScaledVector(foreDir, 0.032 * p.height),
+          wr.clone().addScaledVector(foreDir, 0.054 * p.height),
+          wr.clone().addScaledVector(foreDir, 0.072 * p.height),
+        ],
+        [rr * 1.10, rr * 1.25, rr * 1.38, rr * 1.44],
+        res.sleeve,
+        { section: [1, 0.92], smooth: 0, fold: 3, lip: 0.93, inner: 0.93 },
+      );
+      asm.organic('ivory', cuff, boneRec, radii, { shade: 'smooth' });
     } else {
       const sleeveEnd = el.clone().lerp(wr, army.longSleeve ? 0.82 : 0.5);
       const arm = loftTube(

@@ -20,13 +20,12 @@ import {
   type HumanoidRig,
   type QuadrupedRig,
 } from './rig';
-import { addArms, addBoot, addEars, addHead, addLegs, addTorso } from './parts/body';
+import { addArms, addBoot, addEars, addHead, addLegs, addTorso, type BodyLod } from './parts/body';
 import {
-  addChuHelmet,
   addChuPlumeCrown,
   addChuTopknot,
+  addChuWarHelmet,
   addGeneralCrown,
-  addHanHelmet,
   addHanScholarCap,
   addHanWarHelmet,
 } from './parts/headgear';
@@ -63,7 +62,7 @@ import {
   TREB,
 } from './parts/machines';
 import { addDais, addPlinth } from './parts/platform';
-import { slab, xf } from './parts/common';
+import { loftTube, slab, xf } from './parts/common';
 
 export interface BuiltUnit {
   kind: UnitKind;
@@ -160,16 +159,86 @@ function finish(
   };
 }
 
-/** standard humanoid body + armor bundle for armored figures */
-function armoredFigure(asm: UnitAssembler, rig: HumanoidRig, army: Army): void {
+interface FigureOpts {
+  /** mesh density tier — `hero` for every single-instance unit */
+  lod?: BodyLod;
+  /** armoured war-skirt (off for mounted crew: the thighs swing through it) */
+  skirt?: boolean;
+  /** war-skirt hem multiplier */
+  skirtLen?: number;
+  /** torso/cuirass breadth multiplier */
+  broad?: number;
+  /** 护心镜 heart-guard boss — rank furniture */
+  mirror?: boolean;
+  /** pauldron lame courses (rank) */
+  lames?: number;
+  /** the army's war helmet (off when a crown supplies its own) */
+  helmet?: boolean;
+  /** 回纹/卷云纹 ornament band at the waist */
+  motif?: boolean;
+}
+
+/**
+ * THE ARMOURED FIGURE, one definition for every crew on the board.
+ *
+ * Rider, mahout, driver, crewman and general were each hand-assembled from
+ * a different subset of the parts library, which is why they were the
+ * crudest humans in the game: whatever the soldier round rebuilt, they did
+ * not get. They are all the same person in different jobs, so they are now
+ * all built here — sculpted head with the 墨线 face, section-stack torso,
+ * lofted limbs, cuirass and pauldrons cut from the army's own plate module,
+ * rolled collar, war helmet — and the per-job differences are the four or
+ * five flags above, not five copies of the assembly.
+ */
+function armoredFigure(
+  asm: UnitAssembler,
+  rig: HumanoidRig,
+  army: Army,
+  opts: FigureOpts = {},
+): void {
+  const lod = opts.lod ?? 'hero';
+  const square = army.line === 'square';
   addHead(asm, rig, { army });
-  addTorso(asm, rig, army);
-  addArms(asm, rig, army);
-  addLegs(asm, rig, army);
-  addCuirass(asm, rig, army);
-  addArmorSkirt(asm, rig, army);
-  addShoulderGuards(asm, rig, army);
-  addBelt(asm, rig);
+  addTorso(asm, rig, army, { broad: opts.broad });
+  addArms(asm, rig, army, { lod });
+  addLegs(asm, rig, army, { lod });
+  addCuirass(asm, rig, army, { broad: opts.broad, mirror: opts.mirror });
+  if (opts.skirt !== false) {
+    addArmorSkirt(asm, rig, army, { length: opts.skirtLen ?? (square ? 0.86 : 1.02) });
+  }
+  addShoulderGuards(asm, rig, army, { lames: opts.lames });
+  // undyed neck cloth on Han (a value break against the ochre tunic, which
+  // otherwise melts into the skin at the chest), 楚 green on Chu
+  addNeckCloth(asm, rig, army, { family: square ? 'ivory' : army.clothAlt });
+  if (square) {
+    addBelt(asm, rig);
+    if (opts.motif !== false) {
+      addMotifBand(asm, rig, army, {
+        radius: rig.p.shoulderWidth * 0.435,
+        y: rig.m.hipY + 0.048 * rig.p.height,
+        height: 0.030 * rig.p.height,
+        relief: 0.008 * rig.p.height,
+        repeats: 10,
+        squashZ: 0.80,
+      });
+    }
+  } else {
+    addSash(asm, rig, army);
+    if (opts.motif !== false) {
+      addMotifBand(asm, rig, army, {
+        radius: rig.p.shoulderWidth * 0.532,
+        y: rig.m.waistY + 0.018 * rig.p.height,
+        height: 0.058 * rig.p.height,
+        relief: 0.006 * rig.p.height,
+        repeats: 8,
+        squashZ: 0.84,
+      });
+    }
+  }
+  if (opts.helmet !== false) {
+    if (square) addHanWarHelmet(asm, rig, army);
+    else addChuWarHelmet(asm, rig, army);
+  }
 }
 
 /**
@@ -202,54 +271,13 @@ function buildSoldier(army: Army): BuiltUnit {
   leadLeg(rig, 'R', A.leadFoot * height);
   const asm = new UnitAssembler(rig.list);
 
-  addHead(asm, rig, { army });
-  addTorso(asm, rig, army);
   // 兵/卒 are the only units that stand on the board five at a time, so
-  // their limb lofts build at the `crowd` tier — see BodyLod in parts/body
-  addArms(asm, rig, army, { lod: 'crowd' });
-  addLegs(asm, rig, army, { lod: 'crowd' });
-  addCuirass(asm, rig, army, { plate: army.plate });
-  // rows are DERIVED from the plate module + hem, never hand-set: that is
-  // what keeps the skirt at the same plate scale as the chest
-  addArmorSkirt(asm, rig, army, {
-    plate: army.plate,
-    length: army.line === 'square' ? 0.86 : 1.02,
-  });
-  addShoulderGuards(asm, rig, army, { language: true });
-  // undyed neck cloth on Han (a value break against the ochre tunic, which
-  // otherwise melts into the skin at the chest), 楚 green on Chu
-  addNeckCloth(asm, rig, army, {
-    language: true,
-    family: army.line === 'square' ? 'ivory' : army.clothAlt,
-  });
-
-  if (army.line === 'square') {
-    addBelt(asm, rig);
-    // 回纹 meander in the open band between the cuirass hem and the skirt —
-    // the one place on an armoured torso where ornament actually reads
-    addMotifBand(asm, rig, army, {
-      radius: p.shoulderWidth * 0.435,
-      y: rig.m.hipY + 0.048 * p.height,
-      height: 0.030 * p.height,
-      relief: 0.008 * p.height,
-      repeats: 10,
-      squashZ: 0.80,
-    });
-    addHanWarHelmet(asm, rig, army);
-  } else {
-    // Chu: a sash worn over the scales instead of a buckled belt, with rear
-    // streamers, and the 卷云纹 scroll band riding it
-    addSash(asm, rig, army);
-    addMotifBand(asm, rig, army, {
-      radius: p.shoulderWidth * 0.532,
-      y: rig.m.waistY + 0.018 * p.height,
-      height: 0.058 * p.height,
-      relief: 0.006 * p.height,
-      repeats: 8,
-      squashZ: 0.84,
-    });
-    addChuTopknot(asm, rig);
-  }
+  // their limb lofts build at the `crowd` tier — see BodyLod in parts/body.
+  // Chu 卒 go bare-headed under a bound topknot: the rank and file of this
+  // army are not helmeted, which is the fastest way to tell 卒 from every
+  // other Chu figure at the gameplay camera.
+  armoredFigure(asm, rig, army, { lod: 'crowd', helmet: army.line === 'square' });
+  if (army.line !== 'square') addChuTopknot(asm, rig);
 
   // grounded vertical weapon at the resting right hand
   const prop = rig.pos('prop');
@@ -287,34 +315,81 @@ function buildSoldier(army: Army): BuiltUnit {
 // ---------------------------------------------------------------------------
 
 function buildAdvisor(army: Army): BuiltUnit {
-  const p = defaultProportions(0.7, {
-    headScale: 0.95,
-    shoulderWidth: 0.185,
-    stanceWidth: 0.1,
+  const A = army.prop;
+  const height = 0.70 * A.height;
+  const p = defaultProportions(height, {
+    headScale: 0.95 / A.height,
+    shoulderWidth: 0.185 * A.shoulder * A.height,
+    stanceWidth: 0.10 * A.stance * A.height,
   });
   const rig = buildHumanoidRig(p, { origin: new THREE.Vector3(0, BASE, 0) });
   const asm = new UnitAssembler(rig.list);
-  addHead(asm, rig);
+  addHead(asm, rig, { army });
   addEars(asm, rig);
+  // 深衣 with a real shoulder fall, waist and hem flare, plus the 交领右衽
+  // crossed collar. Han's runs a shade tighter; Chu's sweeps at the hem.
   addRobe(asm, rig, army);
   addArms(asm, rig, army, { wideSleeve: true });
-  addBoot(asm, rig, 'L');
-  addBoot(asm, rig, 'R');
-  if (army.square) addHanScholarCap(asm, rig);
-  else addChuPlumeCrown(asm, rig);
+  addBoot(asm, rig, 'L', army);
+  addBoot(asm, rig, 'R', army);
+  if (army.line === 'square') addHanScholarCap(asm, rig, army);
+  else addChuPlumeCrown(asm, rig, army);
   addPlinth(asm, army, rig.bones.root);
   const pose = (): void => {
-    rig.bones.upperArmL.rotation.set(-0.38, 0, -0.34);
-    rig.bones.upperArmR.rotation.set(-0.38, 0, 0.34);
-    rig.bones.forearmL.rotation.set(-0.95, 0.3, 0);
-    rig.bones.forearmR.rotation.set(-0.95, -0.3, 0);
-    rig.bones.head.rotation.x = 0.07;
+    if (army.line === 'square') {
+      rig.bones.upperArmL.rotation.set(-0.38, 0, -0.34);
+      rig.bones.upperArmR.rotation.set(-0.38, 0, 0.34);
+      rig.bones.forearmL.rotation.set(-0.95, 0.3, 0);
+      rig.bones.forearmR.rotation.set(-0.95, -0.3, 0);
+      rig.bones.head.rotation.x = 0.07;
+    } else {
+      // Chu carries the S-curve into the civil figure too
+      rig.bones.upperArmL.rotation.set(-0.42, 0, -0.30);
+      rig.bones.upperArmR.rotation.set(-0.34, 0, 0.38);
+      rig.bones.forearmL.rotation.set(-1.00, 0.32, 0);
+      rig.bones.forearmR.rotation.set(-0.90, -0.28, 0);
+      rig.bones.spine1.rotation.set(-0.02, 0.05, -0.03);
+      rig.bones.spine2.rotation.set(0.03, -0.03, 0.04);
+      rig.bones.head.rotation.set(0.06, -0.09, -0.02);
+    }
   };
-  // hu tablet held at the chest in the posed hands
+  // 广袖 hanging fall. The sleeve loft runs along the arm, and the arm is
+  // posed with the forearms raised across the chest, so the sleeve MOUTH
+  // ends up aimed at the camera — two portholes. Cloth does not do that: it
+  // hangs. The fall is therefore authored in POSED space, dropping straight
+  // down from the sleeve mouth under gravity, and pre-transformed back onto
+  // the forearm bone, which is also what makes it swing with the arm in
+  // animation instead of being welded to the torso.
+  for (const s of ['L', 'R'] as const) {
+    pose();
+    const wrist = new THREE.Vector3().setFromMatrixPosition(boneMatrix(rig.bones[`hand${s}`]));
+    const elbow = new THREE.Vector3().setFromMatrixPosition(boneMatrix(rig.bones[`forearm${s}`]));
+    for (const b of rig.list) b.rotation.set(0, 0, 0);
+    const dir = wrist.clone().sub(elbow).normalize();
+    const mouth = wrist.clone().addScaledVector(dir, 0.055 * height);
+    const rr = 0.052 * height;
+    const drop = (d: number): THREE.Vector3 =>
+      mouth.clone().add(new THREE.Vector3(0, -d * height, d * height * 0.10));
+    const fall = loftTube(
+      [
+        mouth.clone().addScaledVector(dir, -0.030 * height),
+        mouth,
+        drop(0.06), drop(0.15), drop(0.25), drop(0.32),
+      ],
+      [rr * 1.30, rr * 1.46, rr * 1.62, rr * 1.50, rr * 1.10, rr * 0.30],
+      10,
+      { section: [1, 0.58], smooth: 1 },
+    );
+    posedSink(asm, rig.list, rig.bones[`forearm${s}`], pose)
+      .rigid(army.cloth, fall, rig.bones[`forearm${s}`]);
+  }
+  // 笏 hu tablet held at the chest in the posed hands
   const sink = posedSink(asm, rig.list, rig.bones.prop, pose);
-  const tablet = slab(0.045, 0.15, 0.012, 0.008);
+  const tablet = slab(0.038 * A.height, 0.145 * A.height, 0.011, 0.007);
   xf(tablet, { r: [-0.5, 0, 0] });
-  xf(tablet, { p: [0, rig.origin.y + rig.m.chestY - 0.01, 0.5 * p.shoulderWidth + 0.075] });
+  xf(tablet, {
+    p: [0, rig.origin.y + rig.m.chestY - 0.01, 0.5 * p.shoulderWidth + 0.075],
+  });
   sink.rigid('ivory', tablet, rig.bones.prop);
   return finish(`${army.id}-advisor` as UnitKind, asm, [rig.bones.root], rig, [rig], undefined, pose, {
     prop: rig.bones.prop,
@@ -326,18 +401,30 @@ function buildAdvisor(army: Army): BuiltUnit {
 // ---------------------------------------------------------------------------
 
 function buildGeneral(army: Army): BuiltUnit {
-  const p = defaultProportions(0.87, {
-    headScale: 1.0,
-    shoulderWidth: 0.31,
-    stanceWidth: 0.17,
+  const A = army.prop;
+  const height = 0.87 * A.height;
+  const p = defaultProportions(height, {
+    headScale: 1.0 / A.height,
+    shoulderWidth: 0.31 * A.shoulder * A.height,
+    stanceWidth: 0.17 * A.stance * A.height,
   });
   // figure stands on the dais (plinth + two steps)
   const standY = BASE + 0.12;
   const rig = buildHumanoidRig(p, { origin: new THREE.Vector3(0, standY, 0) });
+  leadLeg(rig, 'R', A.leadFoot * height * 0.5);
   const asm = new UnitAssembler(rig.list);
-  armoredFigure(asm, rig, army);
+  // The commander wears his army's own armour, one rank up: a broader
+  // cuirass, a 护心镜 heart-guard the rank and file never get, a pauldron
+  // course further down the arm, and a longer war-skirt.
+  armoredFigure(asm, rig, army, {
+    broad: 1.04,
+    mirror: true,
+    lames: 3,
+    skirtLen: army.line === 'square' ? 1.0 : 1.15,
+    helmet: false, // the crown builds its own helmet under itself
+  });
   addCloak(asm, rig, army);
-  addGeneralCrown(asm, rig, army.square);
+  addGeneralCrown(asm, rig, army);
   addPlinth(asm, army, rig.bones.root);
   addDais(asm, army, rig.bones.root);
   addStandard(asm, rig.bones.root, army, new THREE.Vector3(0.04, standY, -0.21), 1.08);
@@ -352,8 +439,8 @@ function buildGeneral(army: Army): BuiltUnit {
   // ceremonial blade point-down at center front, hands resting on the pommel
   const sink = posedSink(asm, rig.list, rig.bones.prop, pose);
   const gripAt = new THREE.Vector3(0, rig.origin.y + rig.m.waistY + 0.02, 0.5 * p.shoulderWidth + 0.075);
-  if (army.square) addJianDown(sink, rig, gripAt, 0.5);
-  else addDaoDown(sink, rig, gripAt, 0.5);
+  if (army.line === 'square') addJianDown(sink, rig, gripAt, 0.5 * A.height);
+  else addDaoDown(sink, rig, gripAt, 0.5 * A.height);
   return finish(`${army.id}-general` as UnitKind, asm, [rig.bones.root], rig, [rig], undefined, pose, {
     prop: rig.bones.prop,
   });
@@ -387,16 +474,11 @@ function buildHorseUnit(army: Army): BuiltUnit {
   parentTo(rider.bones.root, quad.bones.qRoot);
   const allBones = [...quad.list, ...rider.list];
   const asm = new UnitAssembler(allBones);
-  addHorse(asm, quad, army, { barding: army.square, saddle: true });
-  // rider body
-  addHead(asm, rider);
-  addTorso(asm, rider, army);
-  addArms(asm, rider, army);
-  addLegs(asm, rider, army, { skipThighs: false });
-  addCuirass(asm, rider, army, { broad: 1.05 });
-  addShoulderGuards(asm, rider, army);
-  if (army.square) addHanHelmet(asm, rider);
-  else addChuHelmet(asm, rider);
+  addHorse(asm, quad, army, { barding: true, saddle: true });
+  // Rider: the full armoured figure. NO war-skirt — the thighs are rotated
+  // 1.25 rad forward to sit the man on the barrel, and a pelvis-bound
+  // flared skirt would swing straight through them.
+  armoredFigure(asm, rider, army, { broad: 1.05, skirt: false });
   addPlinth(asm, army, quad.bones.qRoot);
   const pose = (): void => {
     // seat the rider: thighs forward + spread, shins down against the barrel
@@ -439,7 +521,7 @@ function buildHorseUnit(army: Army): BuiltUnit {
         sink.rigid(f, g, b);
       },
     };
-    if (army.square) addJi(placed, rider, new THREE.Vector3(0, 0, 0), L);
+    if (army.line === 'square') addJi(placed, rider, new THREE.Vector3(0, 0, 0), L);
     else addGlaive(placed, rider, new THREE.Vector3(0, 0, 0), L);
   }
   // reins: bit → left-hand rest position, authored at REST and organically
@@ -507,13 +589,10 @@ function buildElephantUnit(army: Army): BuiltUnit {
   const allBones = [...quad.list, ...mahout.list];
   const asm = new UnitAssembler(allBones);
   addElephant(asm, quad, army);
-  addHead(asm, mahout);
-  addTorso(asm, mahout, army);
-  addArms(asm, mahout, army);
-  addLegs(asm, mahout, army);
-  addBelt(asm, mahout);
-  if (army.square) addHanHelmet(asm, mahout);
-  else addChuHelmet(asm, mahout);
+  // Mahout: armoured like the rest of the cast, no skirt (he straddles the
+  // neck), no ornament band — his waist is behind the elephant's skull from
+  // every camera the player ever uses.
+  armoredFigure(asm, mahout, army, { skirt: false, motif: false });
   addPlinth(asm, army, quad.bones.qRoot);
   // back banner on the platform rear
   addStandard(
@@ -614,16 +693,12 @@ function buildChariotUnit(army: Army): BuiltUnit {
   const allBones = [...mb.list, ...ponyL.list, ...ponyR.list, ...driver.list];
   const asm = new UnitAssembler(allBones);
   addChariot(asm, mb, army);
-  addHorse(asm, ponyL, army, { saddle: false });
-  addHorse(asm, ponyR, army, { saddle: false });
-  addHead(asm, driver);
-  addTorso(asm, driver, army);
-  addArms(asm, driver, army);
-  addLegs(asm, driver, army);
-  addCuirass(asm, driver, army);
-  addBelt(asm, driver);
-  if (army.square) addHanHelmet(asm, driver);
-  else addChuHelmet(asm, driver);
+  addHorse(asm, ponyL, army, { saddle: false, pony: true });
+  addHorse(asm, ponyR, army, { saddle: false, pony: true });
+  // Driver: standing in the cab, so he keeps the war-skirt — but a short
+  // one, because the cab rail crosses him at the hip and a long hem would
+  // be a fringe of plates hanging through the floor.
+  armoredFigure(asm, driver, army, { skirtLen: 0.7, motif: false });
   addPlinth(asm, army, mb.mRoot);
   // rein lines: pony bits → driver hand area (static, driver hands posed onto them)
   {
@@ -682,13 +757,9 @@ function buildCannonUnit(army: Army): BuiltUnit {
   const allBones = [...tb.list, ...crew.list];
   const asm = new UnitAssembler(allBones);
   addTrebuchet(asm, tb, army);
-  addHead(asm, crew);
-  addTorso(asm, crew, army);
-  addArms(asm, crew, army);
-  addLegs(asm, crew, army);
-  addBelt(asm, crew);
-  if (army.square) addHanHelmet(asm, crew);
-  else addChuHelmet(asm, crew);
+  // Crewman: the only figure on the board hauling on something, so he is
+  // built full — the player's eye goes to him when the machine fires.
+  armoredFigure(asm, crew, army, { skirtLen: 0.8 });
   addPlinth(asm, army, tb.tBase);
   const pose = (): void => {
     // face the machine (authored facing +Z; machine is at -Z from the crew)

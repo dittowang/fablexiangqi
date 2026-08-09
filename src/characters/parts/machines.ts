@@ -12,10 +12,12 @@ import * as THREE from 'three';
 import type { Army } from '../army';
 import type { UnitAssembler } from '../assembler';
 import { mkBone } from '../rig';
+import { motifRing, motifStrip } from './armor';
 import {
   bevelExtrude,
   chamferRect,
   facetedLathe,
+  loftTube,
   mergeGeos,
   pebble,
   ring,
@@ -105,15 +107,35 @@ export function addChariot(asm: UnitAssembler, mb: ChariotBones, army: Army): vo
   xf(floor, { p: [0, c.floorY - 0.02, c.axleZ + 0.02] });
   asm.rigid('timber', floor, mb.mRoot);
   const wallT = 0.028;
+  const square = army.line === 'square';
   // side walls (lacquered, chamfered panels)
   for (const s of [1, -1]) {
-    const wall = bevelExtrude(chamferRect(c.cabD * 0.94, c.wallH, c.wallH * (army.square ? 0.12 : 0.3)), wallT, wallT * 0.35);
+    const wall = bevelExtrude(chamferRect(c.cabD * 0.94, c.wallH, c.wallH * (square ? 0.12 : 0.3)), wallT, wallT * 0.35);
     xf(wall, { r: [0, Math.PI / 2, 0] });
     xf(wall, { p: [s * c.cabW * 0.48, c.floorY + c.wallH * 0.5, c.axleZ + 0.02] });
     asm.rigid(army.lacquer, wall, mb.mRoot);
+    // the cab carries the army's own ornament, in gold on the lacquer: a
+    // 回纹 key fret runs level along the Han car, a 卷云纹 roundel rolls on
+    // the Chu one. Colour alone never told the two cars apart at range.
+    if (square) {
+      const strip = motifStrip(army, c.cabD * 0.78, c.wallH * 0.30, 0.010, 4);
+      xf(strip, { r: [0, s * (Math.PI / 2), 0] });
+      xf(strip, { p: [s * (c.cabW * 0.48 + wallT * 0.8), c.floorY + c.wallH * 0.46, c.axleZ + 0.02] });
+      asm.rigid('gold', strip, mb.mRoot);
+    } else {
+      const roundel = motifRing(army, {
+        radius: c.wallH * 0.34,
+        height: c.wallH * 0.10,
+        relief: 0.009,
+        repeats: 5,
+      });
+      xf(roundel, { r: [0, s * (Math.PI / 2), 0] });
+      xf(roundel, { p: [s * (c.cabW * 0.48 + wallT * 0.8), c.floorY + c.wallH * 0.48, c.axleZ + 0.02] });
+      asm.rigid('gold', roundel, mb.mRoot);
+    }
   }
   // rear wall
-  const rear = bevelExtrude(chamferRect(c.cabW * 0.92, c.wallH * 0.85, c.wallH * 0.14), wallT, wallT * 0.35);
+  const rear = bevelExtrude(chamferRect(c.cabW * 0.92, c.wallH * 0.85, c.wallH * (square ? 0.14 : 0.34)), wallT, wallT * 0.35);
   xf(rear, { p: [0, c.floorY + c.wallH * 0.42, c.axleZ + 0.02 - c.cabD * 0.48] });
   asm.rigid(army.lacquer, rear, mb.mRoot);
   // curved front rail — swept tube arc at hand height
@@ -366,19 +388,29 @@ export function addTrebuchet(asm: UnitAssembler, tb: TrebBones, army: Army): voi
   xf(collar, { p: [0, t.axleY, t.axleZ] });
   asm.rigid('gold', collar, tb.tArm);
 
-  // sling — two ropes + pouch, rigid to tSling (own bone at arm tip)
+  // Sling — two ropes + pouch, rigid to tSling (own bone at arm tip).
+  // Ropes are LOFTED with a taper and a real hang: a 4-sided constant-radius
+  // sweep is a wire, and the one part of this machine the eye follows when
+  // it fires is exactly this rope.
   const pouchAt = tip.clone().add(new THREE.Vector3(0, -0.3, -0.06));
   for (const s of [1, -1]) {
-    const rope = sweepTube(
-      [tip, tip.clone().add(new THREE.Vector3(s * 0.035, -0.16, -0.05)), pouchAt.clone().add(new THREE.Vector3(s * 0.012, 0.02, 0))],
-      0.0065,
-      4,
+    const rope = loftTube(
+      [
+        tip.clone().add(new THREE.Vector3(s * 0.010, 0.004, 0)),
+        tip.clone().add(new THREE.Vector3(s * 0.030, -0.10, -0.026)),
+        tip.clone().add(new THREE.Vector3(s * 0.036, -0.19, -0.050)),
+        pouchAt.clone().add(new THREE.Vector3(s * 0.014, 0.02, 0)),
+      ],
+      [0.0050, 0.0068, 0.0068, 0.0046],
+      5,
+      { smooth: 1 },
     );
     asm.rigid('leather', rope, tb.tSling);
   }
+  // pouch — a slack leather bag closing round the stone
   const pouch = facetedLathe(
-    [[0, 0], [0.05, 0.012], [0.058, 0.045], [0.04, 0.075], [0.045, 0.085], [0, 0.09]],
-    7,
+    [[0, 0], [0.032, 0.004], [0.052, 0.020], [0.058, 0.048], [0.048, 0.072], [0.050, 0.086], [0.022, 0.092], [0, 0.088]],
+    9,
   );
   xf(pouch, { p: [pouchAt.x, pouchAt.y - 0.02, pouchAt.z] });
   asm.rigid('leather', pouch, tb.tSling);
@@ -390,10 +422,16 @@ export function addTrebuchet(asm: UnitAssembler, tb: TrebBones, army: Army): voi
   // pull-rope bundle from the short end down to a grab bar (crew grip height)
   const barAt = butt.clone().add(new THREE.Vector3(0, -0.06, 0.13));
   for (const k of [-1, 0, 1]) {
-    const rope = sweepTube(
-      [butt, butt.clone().add(new THREE.Vector3(k * 0.03, -0.16, 0.05)), barAt.clone().add(new THREE.Vector3(k * 0.05, 0.02, 0))],
-      0.006,
-      4,
+    const rope = loftTube(
+      [
+        butt.clone().add(new THREE.Vector3(k * 0.014, 0.004, 0)),
+        butt.clone().add(new THREE.Vector3(k * 0.026, -0.09, 0.028)),
+        butt.clone().add(new THREE.Vector3(k * 0.038, -0.17, 0.062)),
+        barAt.clone().add(new THREE.Vector3(k * 0.05, 0.02, 0)),
+      ],
+      [0.0044, 0.0064, 0.0064, 0.0044],
+      5,
+      { smooth: 1 },
     );
     asm.rigid('leather', rope, tb.tArm);
   }
