@@ -7,16 +7,18 @@ import * as THREE from 'three';
 import type { Army } from '../army';
 import type { RigidSink } from '../assembler';
 import type { HumanoidRig } from '../rig';
-import { crescentBlade } from './armor';
+import { crescentBlade, motifStrip } from './armor';
 import {
   bevelExtrude,
   chamferRect,
   facetedLathe,
   leafBlade,
+  loftTube,
   mergeGeos,
   ring,
   shaft,
   slab,
+  wrapDiscZ,
   xf,
 } from './common';
 
@@ -44,6 +46,69 @@ export function addSpear(
   const butt = facetedLathe([[r * 1.3, 0], [r * 1.1, L * 0.02], [0, L * 0.028]], 6);
   xf(butt, { p: [at.x, at.y, at.z] });
   asm.rigid('gold', butt, bone);
+}
+
+/**
+ * 戈 dagger-axe standing on its butt at `at`, total length L — the Chu
+ * infantry weapon. A CURVED 援 blade projects forward near the top with a
+ * 胡 hook dropping alongside the haft, so the head reads as a hook against
+ * the Han spear's straight point while the shaft keeps the same vertical
+ * silhouette mass (piece type first, army second).
+ */
+export function addGe(
+  asm: RigidSink,
+  rig: HumanoidRig,
+  at: THREE.Vector3,
+  L: number,
+  bone = rig.bones.prop,
+): void {
+  const r = L * 0.011;
+  const haft = shaft(r, L * 0.96, 8);
+  xf(haft, { p: [at.x, at.y + L * 0.48, at.z] });
+  asm.rigid('timber', haft, bone);
+  // 援 — slender forward blade, curving up to the point
+  const blade = new THREE.Shape();
+  blade.moveTo(0, -0.008 * L);
+  blade.quadraticCurveTo(0.07 * L, 0.000 * L, 0.145 * L, 0.024 * L);
+  blade.lineTo(0.138 * L, 0.040 * L);
+  blade.quadraticCurveTo(0.065 * L, 0.026 * L, 0.004 * L, 0.030 * L);
+  blade.closePath();
+  const bg = bevelExtrude(blade, L * 0.010, L * 0.003, 5);
+  xf(bg, { r: [0, -Math.PI / 2, 0] }); // shape +X → world +Z (forward)
+  xf(bg, { p: [at.x, at.y + L * 0.905, at.z + r * 0.6] });
+  asm.rigid('ivory', bg, bone);
+  // 胡 — the hook dropping down the front of the haft
+  const hu = new THREE.Shape();
+  hu.moveTo(0.014 * L, 0);
+  hu.quadraticCurveTo(0.026 * L, -0.032 * L, 0.014 * L, -0.068 * L);
+  hu.lineTo(-0.002 * L, -0.062 * L);
+  hu.quadraticCurveTo(0.008 * L, -0.032 * L, -0.002 * L, 0);
+  hu.closePath();
+  const hg = bevelExtrude(hu, L * 0.009, L * 0.003, 5);
+  xf(hg, { r: [0, -Math.PI / 2, 0] });
+  xf(hg, { p: [at.x, at.y + L * 0.905, at.z + r * 1.1] });
+  asm.rigid('ivory', hg, bone);
+  // binding lashes + butt ferrule
+  for (const dy of [0.868, 0.925]) {
+    const lash = ring(r * 1.4, r * 0.42, 8);
+    xf(lash, { p: [at.x, at.y + L * dy, at.z] });
+    asm.rigid('gold', lash, bone);
+  }
+  const butt = facetedLathe([[r * 1.3, 0], [r * 1.1, L * 0.02], [0, L * 0.03]], 8);
+  xf(butt, { p: [at.x, at.y, at.z] });
+  asm.rigid('gold', butt, bone);
+  // tassel under the head — Chu curled termination
+  const tassel = loftTube(
+    [
+      new THREE.Vector3(at.x, at.y + L * 0.845, at.z),
+      new THREE.Vector3(at.x + r * 1.3, at.y + L * 0.805, at.z + r * 0.7),
+      new THREE.Vector3(at.x + r * 2.1, at.y + L * 0.775, at.z + r * 0.3),
+    ],
+    [r * 0.85, r * 0.75, r * 0.18],
+    6,
+    { smooth: 1 },
+  );
+  asm.rigid('clothGreen', tassel, bone);
 }
 
 /** 戟 ji halberd: spear point + crescent side blade. Vertical at `at`. */
@@ -132,60 +197,102 @@ export function addDaoDown(
   asm.rigid('leather', grip, bone);
 }
 
-/** Han square tower shield strapped on the left forearm. */
-export function addTowerShield(asm: RigidSink, rig: HumanoidRig): void {
+/**
+ * Han square tower shield strapped on the left forearm — right angles,
+ * level ribs, a 回纹 meander across the middle register.
+ */
+export function addTowerShield(asm: RigidSink, rig: HumanoidRig, army?: Army): void {
   const p = rig.p;
   const el = rig.pos('forearmL');
   const wr = rig.pos('handL');
   const mid = el.clone().add(wr).multiplyScalar(0.5);
   const w = 0.24 * p.height, h = 0.46 * p.height;
+  const at: [number, number, number] = [
+    mid.x + 0.04 * p.height,
+    mid.y + 0.02 * p.height,
+    mid.z + 0.035 * p.height,
+  ];
   const geos: THREE.BufferGeometry[] = [];
   const board = bevelExtrude(chamferRect(w, h, w * 0.12), 0.014 * p.height, 0.008 * p.height);
   geos.push(board);
-  // horizontal ribs
-  for (const dy of [-h * 0.28, 0, h * 0.28]) {
+  for (const dy of [-h * 0.30, h * 0.30]) {
     const rib = slab(w * 0.92, h * 0.05, 0.02 * p.height, 0.004 * p.height);
     xf(rib, { p: [0, dy, 0.012 * p.height] });
     geos.push(rib);
   }
   const g = mergeGeos(geos);
   xf(g, { r: [0, 0.14, 0] });
-  xf(g, { p: [mid.x + 0.04 * p.height, mid.y + 0.02 * p.height, mid.z + 0.035 * p.height] });
+  xf(g, { p: at });
   asm.rigid('lacquerRed', g, rig.bones.forearmL);
+  if (army) {
+    const strip = motifStrip(army, w * 0.9, h * 0.13, 0.008 * p.height, 6);
+    xf(strip, { p: [0, 0, 0.012 * p.height] });
+    xf(strip, { r: [0, 0.14, 0] });
+    xf(strip, { p: at });
+    asm.rigid('gold', strip, rig.bones.forearmL);
+  }
   const boss = facetedLathe([[0.035 * p.height, 0], [0.028 * p.height, 0.014 * p.height], [0, 0.02 * p.height]], 4, Math.PI / 4);
   xf(boss, { r: [Math.PI / 2, 0.14, 0] });
-  xf(boss, { p: [mid.x + 0.04 * p.height, mid.y + 0.02 * p.height, mid.z + 0.048 * p.height] });
+  xf(boss, { p: [at[0], at[1] + h * 0.30, at[2] + 0.013 * p.height] });
   asm.rigid('gold', boss, rig.bones.forearmL);
 }
 
-/** Chu round shield strapped on the left forearm. */
-export function addRoundShield(asm: RigidSink, rig: HumanoidRig): void {
+/**
+ * Chu round shield strapped on the left forearm — a domed disc carrying a
+ * 卷云纹 scroll band and a raised boss.
+ *
+ * Everything is authored in the shield's OWN frame (disc axis = +Y, face
+ * toward +Y) and placed by ONE transform chain applied to all parts, so
+ * ornament can never drift off the board the way separately-placed pieces
+ * did.
+ */
+export function addRoundShield(asm: RigidSink, rig: HumanoidRig, army?: Army): void {
   const p = rig.p;
   const el = rig.pos('forearmL');
   const wr = rig.pos('handL');
   const mid = el.clone().add(wr).multiplyScalar(0.5);
   const R = 0.19 * p.height;
+  const place = (g: THREE.BufferGeometry): THREE.BufferGeometry => {
+    xf(g, { r: [Math.PI / 2 + 0.12, 0, 0.1] });
+    xf(g, { r: [0, 0, -Math.PI / 2] });
+    return xf(g, {
+      p: [mid.x + 0.04 * p.height, mid.y + 0.02 * p.height, mid.z + 0.01 * p.height],
+    });
+  };
   const disc = facetedLathe(
     [
       [0, 0],
-      [R * 0.55, 0.004 * p.height],
-      [R * 0.92, 0.012 * p.height],
-      [R, 0.024 * p.height],
-      [R * 0.9, 0.03 * p.height],
-      [R * 0.5, 0.02 * p.height],
-      [0, 0.016 * p.height],
+      [R * 0.55, 0.006 * p.height],
+      [R * 0.92, 0.014 * p.height],
+      [R, 0.026 * p.height],
+      [R * 0.9, 0.032 * p.height],
+      [R * 0.5, 0.022 * p.height],
+      [0, 0.018 * p.height],
     ],
-    10,
+    20,
   );
-  xf(disc, { r: [Math.PI / 2 + 0.12, 0, 0.1] });
-  // face outward (+X side of body → rotate so disc plane ~ vertical facing +X)
-  xf(disc, { r: [0, 0, -Math.PI / 2] });
-  xf(disc, { p: [mid.x + 0.04 * p.height, mid.y + 0.02 * p.height, mid.z + 0.01 * p.height] });
-  asm.rigid('lacquerBlack', disc, rig.bones.forearmL);
-  const boss = facetedLathe([[0.04 * p.height, 0], [0.032 * p.height, 0.016 * p.height], [0.012 * p.height, 0.024 * p.height], [0, 0.026 * p.height]], 8);
-  xf(boss, { r: [0, 0, -Math.PI / 2] });
-  xf(boss, { p: [mid.x + 0.055 * p.height, mid.y + 0.02 * p.height, mid.z + 0.01 * p.height] });
-  asm.rigid('gold', boss, rig.bones.forearmL);
+  asm.rigid('lacquerBlack', place(disc), rig.bones.forearmL);
+  if (army) {
+    // scroll ring: built flat in XY with x = arc length, then closed into a
+    // ring in the disc's own face plane before the shared placement
+    const rr = R * 0.64;
+    const strip = motifStrip(army, 2 * Math.PI * rr, R * 0.34, 0.007 * p.height, 7);
+    strip.translate(Math.PI * rr, R * 0.17, 0);
+    wrapDiscZ(strip, rr); // ring in XY, relief +Z
+    xf(strip, { r: [-Math.PI / 2, 0, 0] }); // → ring in XZ, relief +Y (disc face)
+    xf(strip, { p: [0, 0.028 * p.height, 0] });
+    asm.rigid('gold', place(strip), rig.bones.forearmL);
+  }
+  const boss = facetedLathe(
+    [
+      [0.045 * p.height, 0.022 * p.height],
+      [0.036 * p.height, 0.038 * p.height],
+      [0.014 * p.height, 0.048 * p.height],
+      [0, 0.050 * p.height],
+    ],
+    12,
+  );
+  asm.rigid('gold', place(boss), rig.bones.forearmL);
 }
 
 /**

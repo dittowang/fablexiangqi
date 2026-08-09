@@ -24,8 +24,10 @@ import { addArms, addBoot, addEars, addHead, addLegs, addTorso } from './parts/b
 import {
   addChuHelmet,
   addChuPlumeCrown,
+  addChuTopknot,
   addGeneralCrown,
   addHanHelmet,
+  addHanHeadwrap,
   addHanScholarCap,
 } from './parts/headgear';
 import {
@@ -33,11 +35,14 @@ import {
   addBelt,
   addCloak,
   addCuirass,
+  addMotifBand,
   addNeckCloth,
   addRobe,
+  addSash,
   addShoulderGuards,
 } from './parts/armor';
 import {
+  addGe,
   addGlaive,
   addJi,
   addJianDown,
@@ -157,7 +162,7 @@ function finish(
 
 /** standard humanoid body + armor bundle for armored figures */
 function armoredFigure(asm: UnitAssembler, rig: HumanoidRig, army: Army): void {
-  addHead(asm, rig);
+  addHead(asm, rig, { army });
   addTorso(asm, rig, army);
   addArms(asm, rig, army);
   addLegs(asm, rig, army);
@@ -167,32 +172,107 @@ function armoredFigure(asm: UnitAssembler, rig: HumanoidRig, army: Army): void {
   addBelt(asm, rig);
 }
 
+/**
+ * Push a leg chain forward in the REST pose (Chu's lead foot). Bone names,
+ * hierarchy and the identity-rotation rest convention are untouched — only
+ * the rest OFFSET moves, exactly as the per-unit proportion ladder already
+ * moves it — so rotation-driven clips and the foot-plant IK are unaffected.
+ */
+function leadLeg(rig: HumanoidRig, side: 'L' | 'R', dz: number): void {
+  if (Math.abs(dz) < 1e-6) return;
+  const chain = [rig.bones[`thigh${side}`], rig.bones[`shin${side}`], rig.bones[`foot${side}`]];
+  chain[0].position.z += dz; // parent (pelvis) does not move
+  for (const b of chain) (b.userData.rest as THREE.Vector3).z += dz;
+}
+
 // ---------------------------------------------------------------------------
-// soldier 兵/卒 — compact, vertical grounded spear, shield
+// soldier 兵/卒 — compact, vertical shafted weapon, shield
 // ---------------------------------------------------------------------------
 
 function buildSoldier(army: Army): BuiltUnit {
-  const p = defaultProportions(0.575, {
-    headScale: 1.12,
-    shoulderWidth: 0.215,
-    stanceWidth: 0.125,
+  const A = army.prop;
+  const height = 0.575 * A.height;
+  const p = defaultProportions(height, {
+    headScale: 1.12 / A.height, // absolute head size stays a constant read
+    shoulderWidth: 0.215 * A.shoulder * A.height,
+    stanceWidth: 0.125 * A.stance * A.height,
+    legLength: A.legFrac * height,
   });
   const rig = buildHumanoidRig(p, { origin: new THREE.Vector3(0, BASE, 0) });
+  leadLeg(rig, 'R', A.leadFoot * height);
   const asm = new UnitAssembler(rig.list);
-  armoredFigure(asm, rig, army);
-  addNeckCloth(asm, rig, army);
-  if (army.square) addHanHelmet(asm, rig);
-  else addChuHelmet(asm, rig);
-  // grounded vertical spear at the resting right hand
+
+  addHead(asm, rig, { army });
+  addTorso(asm, rig, army);
+  addArms(asm, rig, army);
+  addLegs(asm, rig, army);
+  addCuirass(asm, rig, army, { plate: army.plate });
+  addArmorSkirt(asm, rig, army, {
+    plate: army.plate,
+    rows: 2,
+    length: army.line === 'square' ? 0.86 : 1.02,
+  });
+  addShoulderGuards(asm, rig, army, { language: true });
+  // undyed neck cloth on Han (a value break against the ochre tunic, which
+  // otherwise melts into the skin at the chest), 楚 green on Chu
+  addNeckCloth(asm, rig, army, {
+    language: true,
+    family: army.line === 'square' ? 'ivory' : army.clothAlt,
+  });
+
+  if (army.line === 'square') {
+    addBelt(asm, rig);
+    // 回纹 meander in the open band between the cuirass hem and the skirt —
+    // the one place on an armoured torso where ornament actually reads
+    addMotifBand(asm, rig, army, {
+      radius: p.shoulderWidth * 0.435,
+      y: rig.m.hipY + 0.048 * p.height,
+      height: 0.030 * p.height,
+      relief: 0.008 * p.height,
+      repeats: 10,
+      squashZ: 0.80,
+    });
+    addHanHeadwrap(asm, rig);
+  } else {
+    // Chu: a sash worn over the scales instead of a buckled belt, with rear
+    // streamers, and the 卷云纹 scroll band riding it
+    addSash(asm, rig, army);
+    addMotifBand(asm, rig, army, {
+      radius: p.shoulderWidth * 0.532,
+      y: rig.m.waistY + 0.018 * p.height,
+      height: 0.036 * p.height,
+      relief: 0.005 * p.height,
+      repeats: 8,
+      squashZ: 0.84,
+    });
+    addChuTopknot(asm, rig);
+  }
+
+  // grounded vertical weapon at the resting right hand
   const prop = rig.pos('prop');
-  addSpear(asm, rig, new THREE.Vector3(prop.x - 0.015, BASE, prop.z), 0.72);
-  if (army.square) addTowerShield(asm, rig);
-  else addRoundShield(asm, rig);
+  const at = new THREE.Vector3(prop.x - 0.015, BASE, prop.z);
+  if (army.line === 'square') addSpear(asm, rig, at, 0.72 * A.height);
+  else addGe(asm, rig, at, 0.74 * A.height);
+  if (army.line === 'square') addTowerShield(asm, rig, army);
+  else addRoundShield(asm, rig, army);
   addPlinth(asm, army, rig.bones.root);
+
   const pose = (): void => {
-    rig.bones.head.rotation.y = 0.06;
-    rig.bones.spine1.rotation.z = 0.025;
-    rig.bones.forearmL.rotation.set(-0.3, 0, 0.12);
+    if (army.line === 'square') {
+      // Han: planted, level, weight through both heels
+      rig.bones.head.rotation.y = 0.05;
+      rig.bones.spine1.rotation.z = 0.02;
+      rig.bones.forearmL.rotation.set(-0.3, 0, 0.12);
+    } else {
+      // Chu: weight on the back foot, a shallow S through the spine
+      rig.bones.head.rotation.set(0.03, -0.10, -0.03);
+      rig.bones.neck.rotation.z = 0.03;
+      rig.bones.spine1.rotation.set(-0.02, 0.04, -0.05);
+      rig.bones.spine2.rotation.set(0.03, -0.02, 0.06);
+      rig.bones.pelvis.rotation.z = -0.035;
+      rig.bones.forearmL.rotation.set(-0.42, 0, 0.16);
+      rig.bones.upperArmL.rotation.set(-0.06, 0, -0.06);
+    }
   };
   return finish(`${army.id}-soldier` as UnitKind, asm, [rig.bones.root], rig, [rig], undefined, pose, {
     prop: rig.bones.prop,

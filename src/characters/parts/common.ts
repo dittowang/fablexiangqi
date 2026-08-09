@@ -1,15 +1,23 @@
 /**
  * Shared procedural-geometry helpers for the character parts library.
  *
- * Design language enforcement lives here: every visible element passes
- * through faceted lathes (≤12 radial segments, flat-shaded), beveled
- * extrusions, or hand-authored BufferGeometry — no raw spheres/boxes.
- * Everything is returned NON-INDEXED with flat face normals and no uv,
- * so per-family merging is attribute-consistent.
+ * Construction verbs: faceted lathes, beveled extrusions, swept/lofted
+ * tubes, stacked section rings and hand-authored BufferGeometry — no raw
+ * spheres/boxes. Everything is returned NON-INDEXED with no uv, so
+ * per-family merging is attribute-consistent.
  *
- * `computeSmoothNormals` writes the `aNormalSmooth` attribute required by
- * the outline hull system: positions welded within 1e-4, area-weighted
- * average of face normals.
+ * SHADING (工笔 骨法用笔 vs 分染). Geometry carries face normals by
+ * default — armor plates, weapons, helmets, timber and stone must keep
+ * crisp facet breaks. Surfaces that are flesh, cloth or animal hide take
+ * `applySmoothShading`, which welds positions (1e-4) and writes the
+ * area-weighted average into the `normal` attribute, so the quantized
+ * pigment bands sweep around the form as continuous contours instead of
+ * stopping at every facet. The choice is made centrally per material
+ * family by `UnitAssembler.rigid/organic` — parts code never decides it
+ * except to override a genuine plate authored in a soft family.
+ *
+ * `computeSmoothNormals` writes the same welded normals into the separate
+ * `aNormalSmooth` attribute required by the outline hull system.
  */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -65,7 +73,12 @@ export function mergeGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 // aNormalSmooth — welded, area-weighted smooth normals for the outline hull
 // ---------------------------------------------------------------------------
 
-export function computeSmoothNormals(geo: THREE.BufferGeometry): void {
+/**
+ * Welded (1e-4 grid), area-weighted smooth normals for a non-indexed
+ * geometry, as a bare Float32Array. One implementation feeds both the
+ * outline hull attribute and the smooth-shading policy.
+ */
+export function weldedNormals(geo: THREE.BufferGeometry): Float32Array {
   const pos = geo.getAttribute('position');
   const n = pos.count;
   const key = (i: number): string =>
@@ -92,27 +105,49 @@ export function computeSmoothNormals(geo: THREE.BufferGeometry): void {
   const tmp = new THREE.Vector3();
   for (let i = 0; i < n; i++) {
     const v = acc.get(key(i));
-    if (v) tmp.copy(v).normalize();
+    if (v && v.lengthSq() > 1e-20) tmp.copy(v).normalize();
     else tmp.set(0, 1, 0);
     out[i * 3] = tmp.x;
     out[i * 3 + 1] = tmp.y;
     out[i * 3 + 2] = tmp.z;
   }
-  geo.setAttribute('aNormalSmooth', new THREE.BufferAttribute(out, 3));
+  return out;
+}
+
+export function computeSmoothNormals(geo: THREE.BufferGeometry): void {
+  geo.setAttribute('aNormalSmooth', new THREE.BufferAttribute(weldedNormals(geo), 3));
+}
+
+/**
+ * 分染 shading: replace the face normals with the welded smooth normals so
+ * the gongbi bands curve continuously around the form. Merge contract is
+ * untouched (still non-indexed, no uv, same vertex count) — only the values
+ * in `normal` change, so merging with hard-shaded parts still works.
+ */
+export function applySmoothShading(geo: THREE.BufferGeometry): void {
+  geo.setAttribute('normal', new THREE.BufferAttribute(weldedNormals(geo), 3));
 }
 
 // ---------------------------------------------------------------------------
 // primitives (all faceted / beveled — the only allowed construction verbs)
 // ---------------------------------------------------------------------------
 
-/** [radius, y] pairs → faceted lathe around Y. segments ≤ 12 enforced. */
+/**
+ * [radius, y] pairs → lathe around Y.
+ *
+ * The cap is 32, not 12: a curved form (skull, calf, dome, plinth barrel)
+ * needs 12–20 segments before smooth shading has enough silhouette to work
+ * with, and a hexagonal prism reads as a hexagonal prism no matter how it
+ * is shaded. Keep low counts only where the form is genuinely angular
+ * (4-gon scholar-cap base, 6-gon weapon haft).
+ */
 export function facetedLathe(
   profile: [number, number][],
   segments = 8,
   phiStart = 0,
   phiLength = Math.PI * 2,
 ): THREE.BufferGeometry {
-  const seg = Math.min(12, segments);
+  const seg = Math.min(32, segments);
   const pts = profile.map(([r, y]) => new THREE.Vector2(Math.max(0, r), y));
   return prep(new THREE.LatheGeometry(pts, seg, phiStart, phiLength));
 }
@@ -122,7 +157,7 @@ export function facetedLathe(
  * curveSegments kept low for facets.
  */
 export function bevelExtrude(
-  shape: THREE.Shape,
+  shape: THREE.Shape | THREE.Shape[],
   depth: number,
   bevel = depth * 0.25,
   curveSegments = 4,
@@ -281,6 +316,12 @@ export interface LamellarOpts {
   taper?: number;
   /** extra radius at bottom (cone spread) */
   spread?: number;
+  /** corner chamfer fraction of min(w,h) — 0.22 square-ish, 0.42 scale-like */
+  chamfer?: number;
+  /** per-plate rotation about its own outward normal (Chu diagonal scales) */
+  roll?: number;
+  /** alternating y offset between neighbours (staggered scale courses) */
+  stagger?: number;
 }
 
 export function lamellarRow(o: LamellarOpts): THREE.BufferGeometry {
@@ -288,12 +329,14 @@ export function lamellarRow(o: LamellarOpts): THREE.BufferGeometry {
   const phi0 = o.phiStart ?? 0;
   const flare = o.flare ?? 0.22;
   const taper = o.taper ?? 0.92;
+  const roll = o.roll ?? 0;
+  const stagger = o.stagger ?? 0;
   const geos: THREE.BufferGeometry[] = [];
   // single plate: chamfered trapezoid, rounded bottom corners, slight curve
   const w = o.plateW, h = o.plateH;
   const shape = new THREE.Shape();
   const bw = (w * taper) / 2;
-  const ch = Math.min(w, h) * 0.22;
+  const ch = Math.min(w, h) * (o.chamfer ?? 0.22);
   shape.moveTo(-w / 2, 0);
   shape.lineTo(w / 2, 0);
   shape.lineTo(bw, -h + ch);
@@ -307,9 +350,10 @@ export function lamellarRow(o: LamellarOpts): THREE.BufferGeometry {
     const f = o.count === 1 ? 0.5 : i / (closed ? o.count : o.count - 1);
     const phi = phi0 + f * phiLen;
     const g = plate.clone();
+    if (roll) xf(g, { r: [0, 0, i % 2 === 0 ? roll : -roll * 0.35] });
     xf(g, { r: [-flare, 0, 0] }); // tilt bottom outward (plate faces +Z)
     xf(g, {
-      p: [Math.sin(phi) * o.radius, o.y, Math.cos(phi) * o.radius],
+      p: [Math.sin(phi) * o.radius, o.y + (i % 2 === 0 ? 0 : stagger), Math.cos(phi) * o.radius],
       r: [0, phi, 0],
     });
     geos.push(g);
@@ -382,7 +426,8 @@ export function sweepTube(
       q.setFromUnitVectors(tans[i - 1], tans[i]);
       normal.applyQuaternion(q).normalize();
     }
-    const binom = new THREE.Vector3().crossVectors(tans[i], normal).normalize();
+    // see loftTube: normal × tangent, or the sweep comes out inside-out
+    const binom = new THREE.Vector3().crossVectors(normal, tans[i]).normalize();
     const ring: THREE.Vector3[] = [];
     for (let s = 0; s < sides; s++) {
       const phi = (s / sides) * Math.PI * 2;
@@ -412,11 +457,315 @@ export function sweepTube(
     for (let s = 0; s < sides; s++) {
       const s2 = (s + 1) % sides;
       if (flip) {
-        push(center); push(rings[ri][s2]); push(rings[ri][s]);
-      } else {
         push(center); push(rings[ri][s]); push(rings[ri][s2]);
+      } else {
+        push(center); push(rings[ri][s2]); push(rings[ri][s]);
       }
     }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// lofted surfaces — continuous limbs, sculpted torsos and heads
+// ---------------------------------------------------------------------------
+
+/** Catmull-Rom on 4 scalars, uniform parameterization. */
+function crs(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t, t3 = t2 * t;
+  return 0.5 * (
+    2 * p1 +
+    (-p0 + p2) * t +
+    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+    (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+  );
+}
+function crsV(
+  p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3, t: number,
+): THREE.Vector3 {
+  return new THREE.Vector3(
+    crs(p0.x, p1.x, p2.x, p3.x, t),
+    crs(p0.y, p1.y, p2.y, p3.y, t),
+    crs(p0.z, p1.z, p2.z, p3.z, t),
+  );
+}
+
+export interface LoftOpts {
+  /**
+   * Per-station section scale `[side, front]` (one pair applies to all).
+   * side ≈ world ±X and front ≈ world ±Z for a vertical spine, so
+   * `[1, 0.8]` gives a limb flattened front-to-back.
+   */
+  section?: [number, number] | [number, number][];
+  /**
+   * Catmull-Rom subdivisions inserted between stations (default 1). One is
+   * enough when the spine already carries 5–7 stations: the joint still
+   * curves, and the ring count stays inside the frame budget.
+   */
+  smooth?: number;
+  /** fan-cap the two ends (default true; skipped where the radius is ~0) */
+  caps?: boolean;
+}
+
+function loftStations(
+  spine: THREE.Vector3[],
+  radii: number[],
+  sections: [number, number][],
+  sub: number,
+): { pts: THREE.Vector3[]; rad: number[]; sec: [number, number][] } {
+  if (sub <= 0 || spine.length < 3) return { pts: spine, rad: radii, sec: sections };
+  const n = spine.length;
+  const at = (i: number): number => Math.max(0, Math.min(n - 1, i));
+  const pts: THREE.Vector3[] = [];
+  const rad: number[] = [];
+  const sec: [number, number][] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const i0 = at(i - 1), i1 = i, i2 = at(i + 1), i3 = at(i + 2);
+    for (let j = 0; j < sub + 1; j++) {
+      const t = j / (sub + 1);
+      pts.push(crsV(spine[i0], spine[i1], spine[i2], spine[i3], t));
+      rad.push(Math.max(0, crs(radii[i0], radii[i1], radii[i2], radii[i3], t)));
+      sec.push([
+        Math.max(0, crs(sections[i0][0], sections[i1][0], sections[i2][0], sections[i3][0], t)),
+        Math.max(0, crs(sections[i0][1], sections[i1][1], sections[i2][1], sections[i3][1], t)),
+      ]);
+    }
+  }
+  pts.push(spine[n - 1].clone());
+  rad.push(radii[n - 1]);
+  sec.push(sections[n - 1]);
+  return { pts, rad, sec };
+}
+
+/**
+ * Sweep an (optionally elliptical) profile along a poly-line spine with
+ * per-station radii — the limb verb. The spine is smoothed with a
+ * Catmull-Rom pass so the surface flows CONTINUOUSLY through elbow and
+ * knee instead of butting two cones together, and the radius list carries
+ * the muscle profile (deltoid swell, elbow pinch, forearm belly, calf).
+ *
+ * Frames are parallel-transported from the first tangent, matching
+ * `sweepTube`: for a downward spine the section's `side` axis is world +X
+ * and its `front` axis is world +Z.
+ */
+export function loftTube(
+  spine: THREE.Vector3[],
+  radii: number[],
+  segments = 12,
+  opts: LoftOpts = {},
+): THREE.BufferGeometry {
+  if (spine.length < 2) throw new Error('loftTube: need ≥2 spine points');
+  if (radii.length !== spine.length) throw new Error('loftTube: radii/spine length mismatch');
+  const sides = Math.max(3, Math.min(32, segments));
+  const secIn: [number, number][] = Array.isArray(opts.section?.[0])
+    ? (opts.section as [number, number][])
+    : spine.map(() => (opts.section as [number, number] | undefined) ?? [1, 1]);
+  const { pts, rad, sec } = loftStations(spine, radii, secIn, opts.smooth ?? 1);
+
+  const n = pts.length;
+  const tans: THREE.Vector3[] = [];
+  for (let i = 0; i < n; i++) {
+    const t = new THREE.Vector3();
+    if (i === 0) t.subVectors(pts[1], pts[0]);
+    else if (i === n - 1) t.subVectors(pts[n - 1], pts[n - 2]);
+    else t.subVectors(pts[i + 1], pts[i - 1]);
+    if (t.lengthSq() < 1e-12) t.copy(tans[i - 1] ?? new THREE.Vector3(0, 1, 0));
+    tans.push(t.normalize());
+  }
+  let normal = new THREE.Vector3(1, 0, 0);
+  if (Math.abs(tans[0].dot(normal)) > 0.9) normal = new THREE.Vector3(0, 0, 1);
+  normal.crossVectors(tans[0], normal).cross(tans[0]).normalize();
+  const rings: THREE.Vector3[][] = [];
+  const q = new THREE.Quaternion();
+  for (let i = 0; i < n; i++) {
+    if (i > 0) {
+      q.setFromUnitVectors(tans[i - 1], tans[i]);
+      normal.applyQuaternion(q).normalize();
+    }
+    // binormal = normal × tangent (NOT tangent × normal): the other order
+    // winds every ring the wrong way round, which leaves the whole tube
+    // inside-out — invisible on a thin decorative sweep, but on a limb it
+    // culls the surface and the inverted-hull outline floods it with ink.
+    const binom = new THREE.Vector3().crossVectors(normal, tans[i]).normalize();
+    const ring: THREE.Vector3[] = [];
+    for (let s = 0; s < sides; s++) {
+      const phi = (s / sides) * Math.PI * 2;
+      ring.push(
+        pts[i].clone()
+          .addScaledVector(normal, Math.cos(phi) * rad[i] * sec[i][0])
+          .addScaledVector(binom, Math.sin(phi) * rad[i] * sec[i][1]),
+      );
+    }
+    rings.push(ring);
+  }
+  return stitchRings(rings, {
+    capStart: (opts.caps ?? true) && rad[0] > 1e-5,
+    capEnd: (opts.caps ?? true) && rad[n - 1] > 1e-5,
+    startCenter: pts[0],
+    endCenter: pts[n - 1],
+  });
+}
+
+export interface StitchOpts {
+  capStart?: boolean;
+  capEnd?: boolean;
+  /** cap apex (defaults to the ring centroid) */
+  startCenter?: THREE.Vector3;
+  endCenter?: THREE.Vector3;
+}
+
+function centroid(ring: THREE.Vector3[]): THREE.Vector3 {
+  const c = new THREE.Vector3();
+  for (const p of ring) c.add(p);
+  return c.divideScalar(ring.length);
+}
+
+/**
+ * Stitch an ordered stack of equal-length closed rings into a hull.
+ * Ring winding convention: index 0 at +Z (front), advancing toward −X, so
+ * that stacking rings in +Y yields outward-facing triangles.
+ */
+export function stitchRings(rings: THREE.Vector3[][], opts: StitchOpts = {}): THREE.BufferGeometry {
+  const n = rings.length;
+  if (n < 2) throw new Error('stitchRings: need ≥2 rings');
+  const sides = rings[0].length;
+  const tris: number[] = [];
+  const push = (v: THREE.Vector3): void => {
+    tris.push(v.x, v.y, v.z);
+  };
+  for (let i = 0; i < n - 1; i++) {
+    for (let s = 0; s < sides; s++) {
+      const s2 = (s + 1) % sides;
+      push(rings[i][s]); push(rings[i + 1][s]); push(rings[i + 1][s2]);
+      push(rings[i][s]); push(rings[i + 1][s2]); push(rings[i][s2]);
+    }
+  }
+  if (opts.capStart) {
+    const c = opts.startCenter ?? centroid(rings[0]);
+    for (let s = 0; s < sides; s++) {
+      const s2 = (s + 1) % sides;
+      push(c); push(rings[0][s]); push(rings[0][s2]);
+    }
+  }
+  if (opts.capEnd) {
+    const c = opts.endCenter ?? centroid(rings[n - 1]);
+    for (let s = 0; s < sides; s++) {
+      const s2 = (s + 1) % sides;
+      push(c); push(rings[n - 1][s2]); push(rings[n - 1][s]);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+export interface SectionOpts {
+  /** half-width along ±X */
+  halfW: number;
+  /** depth in front of the axis (+Z) */
+  front: number;
+  /** depth behind the axis (−Z) */
+  back: number;
+  /** front-half corner exponent: <1 flattens into a plane, 1 = ellipse */
+  kFront?: number;
+  /** back-half corner exponent */
+  kBack?: number;
+  /** lateral shear of the section, world units per unit height (S-curve) */
+  shiftX?: number;
+  shiftZ?: number;
+}
+
+/**
+ * One horizontal section ring: a two-half super-ellipse. The exponent lets
+ * a section flatten toward a plane (the front of a face, the chest of a
+ * cuirass) while its neighbours stay round — that is where the planar
+ * 陶俑 read comes from once shading is smooth.
+ */
+export function sectionRing(y: number, o: SectionOpts, n = 16): THREE.Vector3[] {
+  const kF = o.kFront ?? 1, kB = o.kBack ?? 1;
+  const out: THREE.Vector3[] = [];
+  const sx = o.shiftX ?? 0, sz = o.shiftZ ?? 0;
+  for (let i = 0; i < n; i++) {
+    const th = (i / n) * Math.PI * 2;
+    const s = Math.sin(th), c = Math.cos(th);
+    const k = c >= 0 ? kF : kB;
+    const d = c >= 0 ? o.front : o.back;
+    const x = -Math.sign(s) * Math.pow(Math.abs(s), k) * o.halfW;
+    const z = Math.sign(c) * Math.pow(Math.abs(c), k) * d;
+    out.push(new THREE.Vector3(x + sx, y, z + sz));
+  }
+  return out;
+}
+
+/**
+ * Wrap a band authored FLAT in XY (x = arc length, y = height, z = relief
+ * outward) onto a cylinder of radius R about the Y axis. Used for
+ * low-relief motif bands — 回纹 meander, 卷云纹 scrollwork — so the
+ * ornament is real geometry that catches the band edges, never a texture.
+ */
+export function wrapBandY(geo: THREE.BufferGeometry, R: number, phi0 = 0): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const a = phi0 + x / R;
+    const r = R + z;
+    pos.setXYZ(i, -Math.sin(a) * r, y, Math.cos(a) * r);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Wrap a flat band (x = arc length, y = radial offset, z = relief) into a
+ * ring lying in the XY plane about the origin, relief toward +Z. Shield
+ * rims and roundels.
+ */
+export function wrapDiscZ(geo: THREE.BufferGeometry, R: number, phi0 = 0): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const a = phi0 + x / R;
+    const r = R + y;
+    pos.setXYZ(i, Math.cos(a) * r, Math.sin(a) * r, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export interface RibbonPt {
+  p: THREE.Vector3;
+  /** outward surface normal at p — the strip is lifted along it */
+  n: THREE.Vector3;
+  /** in-surface direction across the stroke */
+  side: THREE.Vector3;
+  /** half-width of the stroke here (0 at both ends = 起笔/收笔) */
+  w: number;
+}
+
+/**
+ * A brush-stroke ribbon lying on a surface: 墨线 as geometry. Front faces
+ * point along `n`; the caller lifts it a hair off the surface.
+ */
+export function ribbon(pts: RibbonPt[], lift: number): THREE.BufferGeometry {
+  const tris: number[] = [];
+  const L: THREE.Vector3[] = [], R: THREE.Vector3[] = [];
+  for (const s of pts) {
+    const base = s.p.clone().addScaledVector(s.n, lift);
+    L.push(base.clone().addScaledVector(s.side, s.w));
+    R.push(base.clone().addScaledVector(s.side, -s.w));
+  }
+  const push = (v: THREE.Vector3): void => {
+    tris.push(v.x, v.y, v.z);
+  };
+  for (let i = 0; i < pts.length - 1; i++) {
+    push(R[i]); push(L[i]); push(L[i + 1]);
+    push(R[i]); push(L[i + 1]); push(R[i + 1]);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));

@@ -81,7 +81,8 @@ export type MaterialFamily =
   | 'horsePale' // horse hide (pale dun, for Han)
   | 'elephantHide'
   | 'stone' // river banking, plinths
-  | 'jade'; // decor accents
+  | 'jade' // decor accents
+  | 'ink'; // 墨线 line work laid ON a surface (brows, eyes, lips)
 
 export const RAMPS: Record<MaterialFamily, PigmentRamp> = {
   lacquerRed: {
@@ -172,6 +173,16 @@ export const RAMPS: Record<MaterialFamily, PigmentRamp> = {
     bands: [0xa8c4a8, 0x82a488, 0x5c7c64, 0x3c5444],
     thresholds: [0.66, 0.4, 0.2],
     goldRim: 0.4,
+    silkInShadow: 0,
+  },
+  // 墨线勾面: brush lines drawn ON a lit surface must stay LINE, not become
+  // a lit material — hence a near-flat warm lamp-black ladder (the lit band
+  // is only a shade off the deepest) and zero gold rim, so a hairline
+  // stroke never catches a specular-looking sparkle at portrait range.
+  ink: {
+    bands: [0x2c2320, 0x221b18, 0x191412, 0x110d0b],
+    thresholds: [0.7, 0.44, 0.22],
+    goldRim: 0,
     silkInShadow: 0,
   },
 };

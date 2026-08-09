@@ -10,12 +10,122 @@
 import * as THREE from 'three';
 import type { UnitAssembler } from '../assembler';
 import type { HumanoidRig } from '../rig';
-import { bevelExtrude, chamferRect, facetedLathe, mergeGeos, ring, slab, sweepTube, xf } from './common';
+import { headShell } from './body';
+import {
+  bevelExtrude,
+  chamferRect,
+  facetedLathe,
+  loftTube,
+  mergeGeos,
+  ring,
+  slab,
+  sweepTube,
+  xf,
+} from './common';
 
 function headTop(rig: HumanoidRig): THREE.Vector3 {
   const p = rig.pos('head');
   p.y += rig.m.headLen;
   return p;
+}
+
+/**
+ * Han rank-and-file 帻 — a cloth headwrap over the skull closed with a
+ * SQUARE knot at the front, hair gathered into a bun at the back. This is
+ * what the 兵马俑 infantry actually wear, and it gives the Han soldier a
+ * low, square, settled head against Chu's lifted topknot.
+ */
+export function addHanHeadwrap(asm: UnitAssembler, rig: HumanoidRig): void {
+  const hl = rig.m.headLen;
+  const c = rig.pos('head');
+  const put = (g: THREE.BufferGeometry): THREE.BufferGeometry =>
+    xf(g, { p: [c.x, c.y, c.z] });
+  // hair below the wrap — a shell on the skull, so it can never cross the face
+  const hair = headShell(hl, { front: 0.700, side: 0.560, back: 0.235, grow: 0.012, top: 1.02 });
+  asm.rigid('lacquerBlack', put(hair), rig.bones.head);
+  // the wrap: cloth over the crown, cut level and square at the brow
+  const cap = headShell(hl, { front: 0.700, side: 0.660, back: 0.430, grow: 0.036, top: 1.05, rows: 7 });
+  asm.rigid('clothRed', put(cap), rig.bones.head);
+  // brow band — a shallow shell, level all the way round
+  const band = headShell(hl, { front: 0.690, side: 0.690, back: 0.690, grow: 0.058, top: 0.800, rows: 4 });
+  asm.rigid('clothRed', put(band), rig.bones.head, { shade: 'hard' });
+  // square knot on the band, front centre, with two clipped tails
+  const knotA = slab(0.14 * hl, 0.085 * hl, 0.055 * hl, 0.015 * hl);
+  xf(knotA, { p: [c.x, c.y + 0.745 * hl, c.z + 0.345 * hl] });
+  asm.rigid('clothRed', knotA, rig.bones.head, { shade: 'hard' });
+  const knotB = slab(0.062 * hl, 0.115 * hl, 0.05 * hl, 0.012 * hl);
+  xf(knotB, { p: [c.x, c.y + 0.745 * hl, c.z + 0.358 * hl] });
+  asm.rigid('clothRed', knotB, rig.bones.head, { shade: 'hard' });
+  for (const s of [1, -1]) {
+    const tail = slab(0.05 * hl, 0.15 * hl, 0.026 * hl, 0.009 * hl);
+    xf(tail, { r: [0, 0, s * 0.34] });
+    xf(tail, { p: [c.x + s * 0.095 * hl, c.y + 0.845 * hl, c.z + 0.318 * hl] });
+    asm.rigid('clothRed', tail, rig.bones.head, { shade: 'hard' });
+  }
+  // hair bun at the back of the crown
+  const bun = facetedLathe(
+    [[0, 0], [0.10 * hl, 0.03 * hl], [0.115 * hl, 0.10 * hl], [0.07 * hl, 0.16 * hl], [0, 0.185 * hl]],
+    12,
+  );
+  xf(bun, { r: [0.55, 0, 0] });
+  xf(bun, { p: [c.x, c.y + 0.965 * hl, c.z - 0.24 * hl] });
+  asm.rigid('lacquerBlack', bun, rig.bones.head);
+}
+
+/**
+ * Chu 卒 — hair drawn up into a tall topknot bound with a gold ring, one
+ * feather curving back from it. Nothing square anywhere: the head reads as
+ * a rising S against Han's level block.
+ */
+export function addChuTopknot(asm: UnitAssembler, rig: HumanoidRig): void {
+  const hl = rig.m.headLen;
+  const c = rig.pos('head');
+  // swept hair mass gathered upward — same skull shell, lower at the nape
+  const hair = headShell(hl, { front: 0.688, side: 0.520, back: 0.180, grow: 0.020, top: 1.03 });
+  xf(hair, { p: [c.x, c.y, c.z] });
+  asm.rigid('lacquerBlack', hair, rig.bones.head);
+  // topknot column, leaning back
+  const knot = loftTube(
+    [
+      new THREE.Vector3(c.x, c.y + 1.02 * hl, c.z - 0.04 * hl),
+      new THREE.Vector3(c.x, c.y + 1.20 * hl, c.z - 0.09 * hl),
+      new THREE.Vector3(c.x, c.y + 1.34 * hl, c.z - 0.16 * hl),
+      new THREE.Vector3(c.x, c.y + 1.40 * hl, c.z - 0.25 * hl),
+    ],
+    [0.13 * hl, 0.085 * hl, 0.075 * hl, 0.02 * hl],
+    10,
+    { smooth: 2 },
+  );
+  asm.rigid('lacquerBlack', knot, rig.bones.head);
+  // gold binding ring
+  const band = ring(0.105 * hl, 0.022 * hl, 12);
+  xf(band, { r: [-0.32, 0, 0] });
+  xf(band, { p: [c.x, c.y + 1.16 * hl, c.z - 0.075 * hl] });
+  asm.rigid('gold', band, rig.bones.head);
+  // feather: a thin blade curving up and back from the binding
+  const feather = new THREE.Shape();
+  feather.moveTo(0, 0);
+  feather.quadraticCurveTo(0.16 * hl, 0.34 * hl, 0.10 * hl, 0.78 * hl);
+  feather.quadraticCurveTo(0.02 * hl, 0.40 * hl, -0.03 * hl, 0.02 * hl);
+  feather.closePath();
+  const fg = bevelExtrude(feather, 0.014 * hl, 0.004 * hl, 4);
+  xf(fg, { r: [0.62, 0, -0.22] });
+  xf(fg, { p: [c.x + 0.03 * hl, c.y + 1.14 * hl, c.z - 0.10 * hl] });
+  asm.rigid('clothGreen', fg, rig.bones.head);
+  // temple locks falling in front of the ears
+  for (const s of [1, -1]) {
+    const cord = loftTube(
+      [
+        new THREE.Vector3(c.x + s * 0.345 * hl, c.y + 0.66 * hl, c.z + 0.02 * hl),
+        new THREE.Vector3(c.x + s * 0.375 * hl, c.y + 0.52 * hl, c.z + 0.05 * hl),
+        new THREE.Vector3(c.x + s * 0.355 * hl, c.y + 0.36 * hl, c.z + 0.04 * hl),
+      ],
+      [0.026 * hl, 0.030 * hl, 0.010 * hl],
+      6,
+      { smooth: 1 },
+    );
+    asm.rigid('lacquerBlack', cord, rig.bones.head);
+  }
 }
 
 /** Han 兜鍪 — dome, brim, neck guard arc, cheek flaps, small crest knob. */
