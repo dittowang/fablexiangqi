@@ -3,15 +3,15 @@
  * screens, painted in the HUD's gongbi language (silk panels, seal stamps,
  * deckled edges, ink and gold).
  *
- * TEXT REGISTER (documented choice): seal-glyph art — piece characters,
- * stamp buttons, faction stamps, the 棋子图鉴 title — is drawn from the
- * authored sealGlyphs registry. Sentence copy (walk rules, tips, rule
- * bullets, pinyin) is modern UI table-text and is painted with system-font
- * canvas fillText in the ink color at readable sizes: authoring ~300
- * calligraphic glyphs for body copy would dilute the registry's display
- * quality, and the project's zero-asset law forbids font FILES, not the
- * platform's own text facility. All copy lives in codexContent.ts (i18n
- * contract) — nothing here inlines a visible string.
+ * TEXT REGISTER (2026-08-09): ALL zh text on these screens — piece
+ * headline characters, stamp buttons, faction stamps, the 棋子图鉴 title,
+ * diagram piece dots AND sentence copy — renders through the system Kaiti
+ * stack (paintKit kaiText / KAI_STACK). The hand-authored sealGlyphs
+ * registry is retired for UI text (repeated native-reader misread
+ * reports); the platform font guarantees correctness and one face
+ * unifies display and body registers. The zero-asset law forbids font
+ * FILES, not the platform's own text facility. All copy lives in
+ * codexContent.ts (i18n contract) — nothing here inlines a visible string.
  *
  * DIAGRAM LAW: every movement dot is derived from the real engine —
  * Position.fromFen(spec.fen) + legalMovesFrom(pos, focus). `blocked`
@@ -54,25 +54,23 @@ import {
   type DiagramSpec,
 } from './codexContent';
 import {
+  KAI_STACK,
   KIT,
   LATIN_STACK,
   css,
   deckledPath,
   inkArrow,
   inkStroke,
+  kaiText,
   latinText,
   sealStamp,
   silkPanel,
   type Rect,
 } from './paintKit';
-import { drawGlyph, drawTextH } from './sealGlyphs';
 
-/** system-serif stack for zh body copy (see header register note) */
-const COPY_FONT_ZH = '"Songti SC","STSong","Kaiti SC","Noto Serif CJK SC",serif';
-
-/** current-language body-copy stack (EN: the project's latin serif stack) */
+/** current-language body-copy stack (zh: the unified Kaiti stack) */
 function copyFont(): string {
-  return getLang() === 'en' ? LATIN_STACK : COPY_FONT_ZH;
+  return getLang() === 'en' ? LATIN_STACK : KAI_STACK;
 }
 
 export interface CodexEnv {
@@ -233,13 +231,13 @@ function paintDiagramInto(
   if (spansRiver && cols >= 6) {
     const ry = (py(5) + py(4)) / 2;
     const gs = cell * 0.52;
-    drawTextH(ctx, '楚河', px(x0 + 1) - gs, ry - gs / 2, gs, {
-      color: css(INK, 0.42),
+    kaiText(ctx, '楚河', px(x0 + 1) - gs, ry - gs / 2, gs, css(INK, 0.42), {
       jitterSeed: seed + 1,
+      gap: gs * 0.12,
     });
-    drawTextH(ctx, '漢界', px(x1 - 2) - gs * 0.2, ry - gs / 2, gs, {
-      color: css(INK, 0.42),
+    kaiText(ctx, '漢界', px(x1 - 2) - gs * 0.2, ry - gs / 2, gs, css(INK, 0.42), {
       jitterSeed: seed + 2,
+      gap: gs * 0.12,
     });
   }
 
@@ -260,11 +258,12 @@ function paintDiagramInto(
     ctx.strokeStyle = red ? css(CRIMSON_DEEP, 0.9) : css(0x000000, 0.6);
     ctx.stroke();
     const ch = PIECE_CHARS[p.type][p.side];
-    const gs = r * 1.34;
-    drawGlyph(ctx, ch, cx - gs / 2, cy - gs / 2 - r * 0.03, gs, {
-      color: red ? css(SHELL_WHITE, 0.97) : css(SILK, 0.95),
+    const gs = r * 1.42;
+    kaiText(ctx, ch, cx, cy - gs / 2, gs, red ? css(SHELL_WHITE, 0.97) : css(SILK, 0.95), {
+      align: 'center',
       jitterSeed: seed + p.x * 7 + p.y,
       jitter: 0.4,
+      weight: 600,
     });
     if (focus && p.x === focus[0] && p.y === focus[1]) {
       ctx.beginPath();
@@ -612,7 +611,7 @@ export class CodexRenderer {
       c.lineWidth = 1.1 * u;
       c.stroke();
       c.restore();
-      // title above the window — zh: authored glyphs 棋子图鉴; en: serif
+      // title above the window — zh: Kaiti 棋子图鉴; en: serif
       const ts = 34 * u;
       const title = czh('codex.title');
       if (lang === 'en') {
@@ -623,9 +622,10 @@ export class CodexRenderer {
           tracking: 2.2 * u,
         });
       } else {
-        drawTextH(c, title, win.x + (win.w - title.length * ts * 1.12) / 2, 26 * u, ts, {
-          color: css(GOLD_DEEP, 0.95),
+        kaiText(c, title, win.x + win.w / 2, 26 * u, ts, css(GOLD_DEEP, 0.95), {
+          align: 'center',
           jitterSeed: 311,
+          gap: ts * 0.12,
         });
       }
       // rotate/zoom hint under the army stamps
@@ -740,19 +740,17 @@ export class CodexRenderer {
     let y = r.y + 22 * u;
 
     // headline: active army char large, twin char small, pinyin beneath.
-    // EN adds the English piece name beside the glyph (glyph stays as the
-    // authored-art accent) and the army it belongs to.
+    // EN adds the English piece name beside the hanzi (which stays as the
+    // display accent) and the army it belongs to.
     const big = 62 * u;
     const small = 30 * u;
     const chActive = PIECE_CHARS[tab][army];
     const chOther = PIECE_CHARS[tab][(1 - army) as Side];
-    drawGlyph(ctx, chActive, x, y, big, {
-      color: army === RED ? css(CINNABAR, 0.97) : css(INK, 0.95),
+    kaiText(ctx, chActive, x, y, big, army === RED ? css(CINNABAR, 0.97) : css(INK, 0.95), {
       jitterSeed: 360 + tab,
-      weight: 1.05,
+      outline: big * 0.012,
     });
-    drawGlyph(ctx, chOther, x + big + 14 * u, y + big - small - 4 * u, small, {
-      color: css(INK, 0.45),
+    kaiText(ctx, chOther, x + big + 14 * u, y + big - small - 4 * u, small, css(INK, 0.45), {
       jitterSeed: 361 + tab,
     });
     if (getLang() === 'en') {
@@ -991,10 +989,9 @@ export class CodexRenderer {
         align: 'center',
       });
     } else {
-      const cw = drawTextH(ctx, counter, pw / 2 - 24 * u, cy - 34 * u, cs, {
+      // latin serif digits over the painted slash (digits = latin voice)
+      const cw = latinText(ctx, counter, pw / 2 - 24 * u, cy - 34 * u, cs, {
         color: KIT.inkSoft,
-        jitterSeed: 440,
-        gap: 1.6 * u,
       });
       inkStroke(
         ctx,
@@ -1007,10 +1004,8 @@ export class CodexRenderer {
         441,
         0.6,
       );
-      drawTextH(ctx, String(RULES_PAGES.length), pw / 2 - 24 * u + cw + 17 * u, cy - 34 * u, cs, {
+      latinText(ctx, String(RULES_PAGES.length), pw / 2 - 24 * u + cw + 17 * u, cy - 34 * u, cs, {
         color: css(INK, 0.5),
-        jitterSeed: 442,
-        gap: 1.6 * u,
       });
     }
   }

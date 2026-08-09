@@ -17,7 +17,7 @@ import {
   SILK,
   SILK_DARK,
 } from '../core/palette';
-import { drawTextH, paintStroke } from './sealGlyphs';
+import { paintStroke } from './sealGlyphs';
 
 export function css(hex: number, alpha = 1): string {
   const r = (hex >> 16) & 255;
@@ -61,7 +61,7 @@ export function latinFont(size: number, weight = 400, italic = false): string {
   return `${italic ? 'italic ' : ''}${weight} ${size.toFixed(1)}px ${LATIN_STACK}`;
 }
 
-/** true when a label should render through the latin path, not seal glyphs */
+/** true when a label should render through the latin path, not the CJK kai path */
 export function isLatinLabel(text: string): boolean {
   // eslint-disable-next-line no-control-regex
   return /^[\x20-\x7e–—‘’“”·…!-~]*$/.test(text) && /[A-Za-z]/.test(text);
@@ -146,6 +146,187 @@ export function latinWidth(
   }
   ctx.restore();
   return w;
+}
+
+// ---------------------------------------------------------------------------
+// CJK text (zh UI) — system Kaiti 楷体 via canvas fillText.
+//
+// The hand-authored seal-glyph register (sealGlyphs drawGlyph/drawTextH) is
+// RETIRED for interface text: after repeated native-reader reports of
+// misread hand-authored forms, character correctness is delegated to the
+// platform font and the interface typeface is unified (统一字体并且保证汉字
+// 的正确性). The zero-asset law forbids font FILES, not the platform's own
+// text facility — the same reading the latin path above has always used.
+// Font-fallback honesty: on systems without any Kaiti face the stack falls
+// through to a serif CJK family (Noto/Source Han Serif, then generic
+// serif) — the calligraphic flavor softens but every character remains
+// CORRECT, which is the point. Hand-authored seal forms survive ONLY as
+// world art (the river slab inscriptions in scene/board.ts).
+// ---------------------------------------------------------------------------
+
+/** system Kaiti (楷体) stack for every zh interface character */
+export const KAI_STACK =
+  '"Kaiti SC","STKaiti","KaiTi","TW-Kai","Noto Serif CJK SC","Source Han Serif SC",serif';
+
+export function kaiFont(size: number, weight = 400): string {
+  return `${weight} ${size.toFixed(1)}px ${KAI_STACK}`;
+}
+
+export interface KaiTextOptions {
+  /** css font weight (Kaiti ships one cut; heavier weights synthesize) */
+  weight?: number;
+  align?: CanvasTextAlign;
+  /** extra px between characters (default 8% of size) */
+  gap?: number;
+  /** soft glow color behind the glyphs — text over the 3D frame */
+  halo?: string;
+  /** seed for the hand-pressed per-char jitter; same seed = frame-stable ink */
+  jitterSeed?: number;
+  /** jitter amplitude multiplier (0 disables) */
+  jitter?: number;
+  /** same-color stroke pass thickening glyphs by ~this many px (display sizes) */
+  outline?: number;
+}
+
+const isAsciiDigit = (ch: string): boolean => ch >= '0' && ch <= '9';
+
+/** per-char font — arabic digits keep the project's latin serif voice */
+function kaiCharFont(ch: string, size: number, weight: number): string {
+  return isAsciiDigit(ch) ? latinFont(size * 0.78, Math.max(weight, 500)) : kaiFont(size, weight);
+}
+
+/**
+ * Paint one horizontal run of CJK text. `x, y` is the TOP-LEFT of the em
+ * box (matching the retired drawTextH call convention) unless `align`
+ * recenters; `size` the em height. Every char lands in its own advance box
+ * with a subtle seeded press (offset + rotation) so the ink reads
+ * hand-stamped, never desktop-crisp. Returns the total advance.
+ */
+export function kaiText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  size: number,
+  color?: string,
+  o: KaiTextOptions = {},
+): number {
+  const chars = [...text];
+  if (chars.length === 0) return 0;
+  const gap = o.gap ?? size * 0.08;
+  const weight = o.weight ?? 400;
+  ctx.save();
+  const advs = chars.map((ch) => {
+    ctx.font = kaiCharFont(ch, size, weight);
+    return ctx.measureText(ch).width;
+  });
+  const total = advs.reduce((a, b) => a + b, 0) + gap * (chars.length - 1);
+  const x0 = o.align === 'center' ? x - total / 2 : o.align === 'right' ? x - total : x;
+  ctx.fillStyle = color ?? KIT.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (o.halo) {
+    ctx.shadowColor = o.halo;
+    ctx.shadowBlur = size * 0.42;
+  }
+  const passes = o.halo ? 3 : 1; // stacked passes thicken the halo
+  const jm = o.jitter ?? 1;
+  const seedBase = ((o.jitterSeed ?? 7) * 2654435761) >>> 0;
+  for (let p = 0; p < passes; p++) {
+    let cx = x0;
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      ctx.font = kaiCharFont(ch, size, weight);
+      const rng = new Rng((seedBase + i * 40503 + (ch.codePointAt(0) ?? 0) * 131) >>> 0);
+      const jx = rng.noise() * size * 0.008 * jm;
+      const jy = rng.noise() * size * 0.008 * jm;
+      const rot = rng.noise() * 0.011 * jm;
+      ctx.save();
+      ctx.translate(cx + advs[i] / 2 + jx, y + size / 2 + jy);
+      if (rot !== 0) ctx.rotate(rot);
+      ctx.fillText(ch, 0, 0);
+      if (o.outline && o.outline > 0) {
+        ctx.strokeStyle = ctx.fillStyle as string;
+        ctx.lineWidth = o.outline;
+        ctx.lineJoin = 'round';
+        ctx.strokeText(ch, 0, 0);
+      }
+      ctx.restore();
+      cx += advs[i] + gap;
+    }
+  }
+  ctx.restore();
+  return total;
+}
+
+/** measured advance kaiText would take (no painting) */
+export function kaiWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  size: number,
+  weight = 400,
+  gap?: number,
+): number {
+  const chars = [...text];
+  if (chars.length === 0) return 0;
+  const g = gap ?? size * 0.08;
+  ctx.save();
+  let w = -g;
+  for (const ch of chars) {
+    ctx.font = kaiCharFont(ch, size, weight);
+    w += ctx.measureText(ch).width + g;
+  }
+  ctx.restore();
+  return w;
+}
+
+/**
+ * Vertical column (top→bottom) — the traditional move-record register.
+ * `x` is the LEFT of a `size`-wide column; chars center in it. Arabic
+ * digits drop to the latin voice in a shortened box so mixed labels
+ * (馬8進7) keep the column rhythm. Returns the painted column height.
+ */
+export function kaiTextV(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  size: number,
+  color?: string,
+  o: KaiTextOptions = {},
+): number {
+  const chars = [...text];
+  if (chars.length === 0) return 0;
+  const gap = o.gap ?? size * 0.14;
+  const weight = o.weight ?? 400;
+  ctx.save();
+  ctx.fillStyle = color ?? KIT.ink;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  if (o.halo) {
+    ctx.shadowColor = o.halo;
+    ctx.shadowBlur = size * 0.42;
+  }
+  const jm = o.jitter ?? 1;
+  const seedBase = ((o.jitterSeed ?? 7) * 2654435761) >>> 0;
+  let cy = y;
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const boxH = isAsciiDigit(ch) ? size * 0.72 : size;
+    ctx.font = kaiCharFont(ch, size, weight);
+    const rng = new Rng((seedBase + i * 40503 + (ch.codePointAt(0) ?? 0) * 131) >>> 0);
+    const jx = rng.noise() * size * 0.008 * jm;
+    const jy = rng.noise() * size * 0.008 * jm;
+    const rot = rng.noise() * 0.011 * jm;
+    ctx.save();
+    ctx.translate(x + size / 2 + jx, cy + boxH / 2 + jy);
+    if (rot !== 0) ctx.rotate(rot);
+    ctx.fillText(ch, 0, 0);
+    ctx.restore();
+    cy += boxH + gap;
+  }
+  ctx.restore();
+  return cy - y - gap;
 }
 
 /**
@@ -285,9 +466,9 @@ export interface SealStampOptions {
   /** override character ink color */
   charColor?: string;
   /**
-   * Render `chars` through the latin serif path instead of the authored
-   * glyph registry (EN interface). The stamp WIDENS to fit the measured
-   * text — same paste field, deckle and frame; a wider rounded stamp.
+   * Render `chars` through the latin serif path instead of the CJK kai
+   * path (EN interface). The stamp WIDENS to fit the measured text — same
+   * paste field, deckle and frame; a wider rounded stamp.
    */
   latin?: boolean;
 }
@@ -423,28 +604,24 @@ export function sealStamp(
     ctx.restore();
     return rect;
   }
-  const cs = rect.h * (n === 1 ? 0.64 : 0.5);
+  // seal-paste chrome above is unchanged; the character itself is Kaiti
+  // (slightly larger than the retired authored-glyph size — the platform
+  // font carries side bearings inside its em box)
+  const cs = rect.h * (n === 1 ? 0.68 : 0.52);
   if (vertical) {
-    let cy = ry + (drawRect.h - (cs * n + cs * 0.14 * (n - 1))) / 2;
-    for (const ch of chars) {
-      drawTextH(ctx, ch, rx + (drawRect.w - cs) / 2, cy, cs, {
-        color: inkColor,
-        jitterSeed: seed,
-        weight: 1.06,
-      });
-      cy += cs * 1.14;
-    }
+    const colH = cs * n + cs * 0.14 * (n - 1);
+    kaiTextV(ctx, chars, rx + (drawRect.w - cs) / 2, ry + (drawRect.h - colH) / 2, cs, inkColor, {
+      jitterSeed: seed,
+      weight: 600,
+      gap: cs * 0.14,
+    });
   } else {
-    const total = cs * n + cs * 0.1 * (n - 1);
-    let cx = rx + (drawRect.w - total) / 2;
-    for (const ch of chars) {
-      drawTextH(ctx, ch, cx, ry + (drawRect.h - cs) / 2, cs, {
-        color: inkColor,
-        jitterSeed: seed,
-        weight: 1.06,
-      });
-      cx += cs * 1.1;
-    }
+    kaiText(ctx, chars, rx + drawRect.w / 2, ry + (drawRect.h - cs) / 2, cs, inkColor, {
+      align: 'center',
+      jitterSeed: seed,
+      weight: 600,
+      gap: cs * 0.1,
+    });
   }
   ctx.restore();
   return rect;

@@ -37,10 +37,10 @@ export function czh(key: string): string {
 }
 
 /**
- * glyph-ART text for a key — ALWAYS the zh form, regardless of language.
- * Seal stamps (棋规 heading seal, 图鉴 buttons in zh mode) draw through the
- * authored glyph registry; feeding them latin text would paint fallback
- * boxes. EN surfaces that keep a seal as a decorative accent use this.
+ * stamp-ART text for a key — ALWAYS the zh form, regardless of language.
+ * Seal stamps (棋规 heading seal, 图鉴 buttons in zh mode) keep their hanzi
+ * face in both languages (rendered via the paintKit kai path); EN surfaces
+ * that keep a seal as a decorative accent use this.
  */
 export function czhArt(key: string): string {
   return CODEX_STRINGS[key]?.zh ?? key;

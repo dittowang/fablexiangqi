@@ -86,11 +86,10 @@ export const STRINGS = {
   'state.redTurn': { zh: '汉', en: 'Han' },
   'state.blackTurn': { zh: '楚', en: 'Chu' },
 
-  // end card. zh reason strings are RENDERED THROUGH drawTextH (authored
-  // seal-glyph registry) — they must stay exactly the strings the end card
-  // painted before i18n (every char authored); richer zh phrasings would
-  // draw hollow fallback boxes. The en lines render through the latin
-  // serif path and carry the full wording instead.
+  // end card. zh reason lines render through the Kaiti system-font path
+  // (paintKit kaiText) since the 2026-08-09 glyph retirement — any zh
+  // phrasing is safe now; the short forms below are kept as a stylistic
+  // choice (the big stamp carries the verdict, the line stays terse).
   'end.victory': { zh: '勝', en: 'Victory' },
   'end.defeat': { zh: '敗', en: 'Defeat' },
   'end.draw': { zh: '和', en: 'Draw' },

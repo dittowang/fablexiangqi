@@ -1,16 +1,24 @@
 /**
  * Seal-script-flavored (篆书风) glyph library — hand-authored stroke data.
  *
- * Every visible character in the HUD is painted from this data; no fonts.
+ * RETIRED FOR UI TEXT (2026-08-09). After repeated native-reader reports
+ * of misread hand-authored forms, every interface character now renders
+ * through the system Kaiti stack (hud/paintKit.ts kaiText/kaiTextV/
+ * sealStamp) — the platform font guarantees correctness. This registry
+ * remains ONLY for world-art consumers:
+ *   - river slab inscriptions (scene/board.ts makeSlabTexture) — the
+ *     researched 说文小篆 display variants 楚@slab/漢@slab plus 河/界
+ *   - paintStroke, which the HUD paint kit reuses for free-hand ink lines
+ * Do NOT add new UI text call sites; tests/glyphs.test.ts guards only the
+ * art set above.
+ *
  * Each glyph is an array of strokes; each stroke a polyline in a 0..100
  * box (y down). Rendering: even-width round-capped strokes with slight
  * endpoint taper, softly rounded corners, optional seeded jitter so the
  * ink reads hand-pressed, never vector-crisp.
  *
- * Legibility law: stylization is allowed, but every character must be
- * unambiguously readable by a Chinese reader. Structure follows regular
- * script; the seal flavor comes from even stroke weight, rounded turns
- * and slight vertical elongation.
+ * Legibility law (for the surviving art set): stylization is allowed, but
+ * every character must be unambiguously readable by a Chinese reader.
  */
 import { Rng } from '../core/rng';
 

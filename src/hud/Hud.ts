@@ -22,9 +22,16 @@
  * exception: the menu title 《楚汉争霸》 uses the player-chosen simplified
  * 汉, and the menu screen shows no traditional 漢 beside it.
  *
+ * TYPOGRAPHY (2026-08-09): every zh interface character renders through
+ * the system Kaiti path (paintKit kaiText/kaiTextV/sealStamp) — the
+ * hand-authored seal-glyph register is retired for UI text after repeated
+ * native-reader misread reports; correctness is guaranteed by the
+ * platform font and the face is unified. Hand-authored 说文 seal forms
+ * survive only as world art (river slabs, scene/board.ts).
+ *
  * LANGUAGE LAYER (core/i18n): every surface renders in zh or en from
  * getLang(). EN text goes through the latin serif path (paintKit
- * latinText / sealStamp{latin}); authored seal glyphs stay as decorative
+ * latinText / sealStamp{latin}); hanzi seal stamps stay as decorative
  * accents (big 勝 over VICTORY, the 將 check stamp, difficulty seals,
  * faction stamps). The move record shows WXF notation in EN
  * (wxfLabelOfRecord). Every text cache keys on getLang() AND flushes on
@@ -58,13 +65,14 @@ import {
   SILK_DARK,
 } from '../core/palette';
 import { getLang, reasonKey, t } from '../core/i18n';
-import { drawGlyph, drawTextH } from './sealGlyphs';
 import {
   KIT,
   css,
   deckledPath,
   inkArrow,
   inkStroke,
+  kaiText,
+  kaiTextV,
   latinText,
   sealStamp,
   sealStampWidth,
@@ -711,12 +719,12 @@ export class Hud {
       77,
       0.6,
     );
-    drawGlyph(this.ctx, '楚', bx + bw / 2 - 8 * u, by - 26 * u, 16 * u, {
-      color: KIT.inkSoft,
+    kaiText(this.ctx, '楚', bx + bw / 2, by - 26 * u, 16 * u, KIT.inkSoft, {
+      align: 'center',
       jitterSeed: 5,
     });
-    drawGlyph(this.ctx, '漢', bx + bw / 2 - 8 * u, by + bh + 8 * u, 16 * u, {
-      color: css(CINNABAR, 0.85),
+    kaiText(this.ctx, '漢', bx + bw / 2, by + bh + 8 * u, 16 * u, css(CINNABAR, 0.85), {
+      align: 'center',
       jitterSeed: 5,
     });
   }
@@ -746,9 +754,10 @@ export class Hud {
         tracking: 3 * u,
       });
     } else {
-      drawTextH(ctx, '棋局', px + pw / 2 - 21 * u, py + 10 * u, 20 * u, {
-        color: css(GOLD_DEEP, 0.9),
+      kaiText(ctx, '棋局', px + pw / 2, py + 10 * u, 20 * u, css(GOLD_DEEP, 0.9), {
+        align: 'center',
         jitterSeed: 8,
+        gap: 2.4 * u,
       });
     }
     inkStroke(
@@ -838,10 +847,9 @@ export class Hud {
           }
           const ann = this.annotationOf(rec);
           if (ann) {
-            drawGlyph(c, ann.ch, cx + colW - 21 * u, midY - 5.5 * u, 11 * u, {
-              color: ann.color,
+            kaiText(c, ann.ch, cx + colW - 21 * u, midY - 5.5 * u, 11 * u, ann.color, {
               jitterSeed: 210 + i,
-              weight: 1.3,
+              weight: 700,
             });
           }
           if (newest) {
@@ -859,29 +867,21 @@ export class Hud {
           }
           continue;
         }
-        // move number, small seal digits
+        // move number — latin serif digits (arabic digits stay latin voice)
         const numStr = String(i + 1);
-        drawTextH(c, numStr, cx + (colW - numStr.length * 8.4 * u) / 2 - 2 * u, cy, numH, {
+        latinText(c, numStr, cx + (colW - 4 * u) / 2, cy, numH, {
           color: css(GOLD_DEEP, 0.85),
-          jitterSeed: 60 + i,
-          gap: 1.5 * u,
+          align: 'center',
         });
-        // vertical label
+        // vertical label — Kaiti column (digits inside drop to latin)
         const color =
           rec.side === RED ? css(CINNABAR, newest ? 1 : 0.88) : css(INK, newest ? 0.95 : 0.8);
-        let gy = cy + numH + 4 * u;
-        const chars = [...rec.label];
-        for (let j = 0; j < chars.length; j++) {
-          const ch = chars[j];
-          const digit = ch >= '0' && ch <= '9';
-          const sz = glyph * (chars.length > 4 ? 0.85 : 1);
-          drawGlyph(c, ch, cx + (colW - 6 * u - sz) / 2, digit ? gy - sz * 0.1 : gy, sz, {
-            color,
-            jitterSeed: 60 + i * 7 + j,
-            weight: 1.05,
-          });
-          gy += digit ? sz * 0.74 : sz * 1.06;
-        }
+        const sz = glyph * ([...rec.label].length > 4 ? 0.85 : 1);
+        const colH = kaiTextV(c, rec.label, cx + (colW - 6 * u - sz) / 2, cy + numH + 4 * u, sz, color, {
+          jitterSeed: 60 + i * 7,
+          gap: sz * 0.06,
+        });
+        const gy = cy + numH + 4 * u + colH + sz * 0.06;
         // check marker
         if (rec.check) {
           c.fillStyle = css(CHECK_PULSE, 0.9);
@@ -892,10 +892,9 @@ export class Hud {
         // annotation stamp from the analysis pass (妙/缓/失; good = no stamp)
         const ann = this.annotationOf(rec);
         if (ann) {
-          drawGlyph(c, ann.ch, cx + colW - 15 * u, cy + numH + 8 * u, 11 * u, {
-            color: ann.color,
+          kaiText(c, ann.ch, cx + colW - 15 * u, cy + numH + 8 * u, 11 * u, ann.color, {
             jitterSeed: 210 + i,
-            weight: 1.3,
+            weight: 700,
           });
         }
         if (newest) {
@@ -1022,8 +1021,8 @@ export class Hud {
         tracking: 1.2 * u,
       });
     } else {
-      drawTextH(this.ctx, '跳过', x + (w - 52 * u) / 2, y + (h - 24 * u) / 2, 24 * u, {
-        color: KIT.ink,
+      kaiText(this.ctx, '跳过', x + w / 2, y + (h - 24 * u) / 2, 24 * u, KIT.ink, {
+        align: 'center',
         jitterSeed: 12,
       });
     }
@@ -1089,20 +1088,15 @@ export class Hud {
     // title 《楚汉争霸》 in gold — player-chosen; 汉 stays in the simplified
     // form the player typed (title register is exempt from the 漢-only law).
     // The plaque is world-art and stays hanzi in BOTH languages; EN sets an
-    // engraved subtitle beneath it.
+    // engraved subtitle beneath it. Kaiti with a same-color stroke pass so
+    // the gold reads carved, not typeset-thin.
     const ts = 108 * u;
-    let tx = px + (pw - ts * 4 - ts * 0.18 * 3) / 2;
-    const chars = '楚汉争霸';
-    let ci = 0;
-    for (const ch of chars) {
-      drawGlyph(ctx, ch, tx, py + (ph - ts) / 2, ts, {
-        color: css(GOLD_BRIGHT, 0.96),
-        jitterSeed: 30 + ci,
-        weight: 1.02,
-      });
-      tx += ts * 1.18;
-      ci++;
-    }
+    kaiText(ctx, '楚汉争霸', px + pw / 2, py + (ph - ts) / 2, ts, css(GOLD_BRIGHT, 0.96), {
+      align: 'center',
+      gap: ts * 0.18,
+      jitterSeed: 30,
+      outline: ts * 0.02,
+    });
     const en = getLang() === 'en';
     if (en) {
       latinText(ctx, t('menu.subtitle').toUpperCase(), W / 2, py + ph + 16 * u, 17 * u, {
@@ -1241,13 +1235,13 @@ export class Hud {
 
     const en = getLang() === 'en';
     const { ch, color } = this.resultChar();
-    // the big 勝/敗/和 stays glyph art in both languages; EN sets the word
-    // and full reason beneath it in the serif voice
+    // the big 勝/敗/和 stays a hanzi display accent in both languages; EN
+    // sets the word and full reason beneath it in the serif voice
     const glyphSize = en ? 164 * u : 180 * u;
-    drawGlyph(ctx, ch, px + (pw - glyphSize) / 2, py + (en ? 26 : 34) * u, glyphSize, {
-      color,
+    kaiText(ctx, ch, px + pw / 2, py + (en ? 26 : 34) * u, glyphSize, color, {
+      align: 'center',
       jitterSeed: 61,
-      weight: 1.1,
+      outline: glyphSize * 0.014,
     });
     if (en) {
       const r = this.state.result;
@@ -1266,8 +1260,8 @@ export class Hud {
     } else {
       const reason = this.reasonText();
       const rs = 30 * u;
-      drawTextH(ctx, reason, px + (pw - reason.length * rs * 1.12) / 2, py + 232 * u, rs, {
-        color: KIT.inkSoft,
+      kaiText(ctx, reason, px + pw / 2, py + 232 * u, rs, KIT.inkSoft, {
+        align: 'center',
         jitterSeed: 62,
       });
     }
@@ -1344,7 +1338,8 @@ export class Hud {
     mkArrow('review-prev', px + 52 * u, -1);
     mkArrow('review-next', px + pw - 96 * u, 1);
 
-    // ply counter  "12/24" — seal digits in zh, serif in EN
+    // ply counter  "12/24" — latin serif digits over a painted slash in
+    // zh (digits are the latin voice), plain serif line in EN
     const en = getLang() === 'en';
     const total = s.moves.length;
     const counter = `${s.reviewPly}`;
@@ -1357,10 +1352,9 @@ export class Hud {
     } else {
       const cx0 = px + pw / 2 - 60 * u;
       let cx = cx0;
-      cx += drawTextH(ctx, counter, cx, ay - cs / 2, cs, {
+      cx += latinText(ctx, counter, cx, ay, cs, {
         color: KIT.ink,
-        jitterSeed: 71,
-        gap: 2 * u,
+        baseline: 'middle',
       });
       inkStroke(
         ctx,
@@ -1373,10 +1367,9 @@ export class Hud {
         182,
         0.8,
       );
-      drawTextH(ctx, String(total), cx + 22 * u, ay - cs / 2, cs, {
+      latinText(ctx, String(total), cx + 22 * u, ay, cs, {
         color: KIT.inkSoft,
-        jitterSeed: 72,
-        gap: 2 * u,
+        baseline: 'middle',
       });
     }
 
@@ -1414,8 +1407,7 @@ export class Hud {
           baseline: 'middle',
         });
       } else {
-        drawTextH(ctx, s.reviewRecord.label, px + pw / 2 - 200 * u, ay - 13 * u, 24 * u, {
-          color,
+        kaiText(ctx, s.reviewRecord.label, px + pw / 2 - 200 * u, ay - 13 * u, 24 * u, color, {
           jitterSeed: 73,
         });
       }
@@ -1451,8 +1443,7 @@ export class Hud {
         for (let i = 0; i < Math.min(4, this.bestLineLabels.length); i++) {
           const { label, side } = this.bestLineLabels[i];
           const color = side === RED ? css(CINNABAR, 0.72) : css(INK, 0.62);
-          lx += drawTextH(ctx, label, lx + 8 * u, ly, ls, {
-            color,
+          lx += kaiText(ctx, label, lx + 8 * u, ly, ls, color, {
             jitterSeed: 75 + i,
             gap: 1.4 * u,
           });
