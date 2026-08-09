@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import type { Army } from '../army';
 import type { RigidSink } from '../assembler';
 import type { HumanoidRig } from '../rig';
-import { crescentBlade, motifStrip } from './armor';
+import { crescentBlade, motifRing, motifStrip } from './armor';
 import {
   bevelExtrude,
   chamferRect,
@@ -18,7 +18,6 @@ import {
   ring,
   shaft,
   slab,
-  wrapDiscZ,
   xf,
 } from './common';
 
@@ -238,13 +237,24 @@ export function addTowerShield(asm: RigidSink, rig: HumanoidRig, army?: Army): v
 }
 
 /**
- * Chu round shield strapped on the left forearm — a domed disc carrying a
- * 卷云纹 scroll band and a raised boss.
+ * Chu round shield strapped on the left forearm — a 漆盾: malachite
+ * lacquered field inside an ink rim, a 卷云纹 scroll ring and a gold boss.
  *
  * Everything is authored in the shield's OWN frame (disc axis = +Y, face
  * toward +Y) and placed by ONE transform chain applied to all parts, so
  * ornament can never drift off the board the way separately-placed pieces
  * did.
+ *
+ * TWO THINGS THIS FIXES, and both generalize.
+ * VALUE: an ink-lacquer board hung on an ink-lacquer cuirass has nothing to
+ * separate it — the shield dissolved into a muddy patch on the torso. The
+ * field is now 石绿, a full value step lighter, and only the RIM stays ink;
+ * the dark ring is what reads as the shield's edge. (石绿 is already this
+ * figure's accent — collar, feather, tassel — so it costs no new pigment.)
+ * ORNAMENT: the scroll ring is instanced with `motifRing`, not wrapped with
+ * `wrapDiscZ`. Wrapping maps band height onto radius, which shears every
+ * scroll — outer coil stretched, inner crushed — and leaves sparse hooks
+ * instead of a rolling cloud.
  */
 export function addRoundShield(asm: RigidSink, rig: HumanoidRig, army?: Army): void {
   const p = rig.p;
@@ -259,34 +269,48 @@ export function addRoundShield(asm: RigidSink, rig: HumanoidRig, army?: Army): v
       p: [mid.x + 0.04 * p.height, mid.y + 0.02 * p.height, mid.z + 0.01 * p.height],
     });
   };
+  // painted field — a plate authored in a cloth ramp, so it stays struck
   const disc = facetedLathe(
     [
       [0, 0],
       [R * 0.55, 0.006 * p.height],
       [R * 0.92, 0.014 * p.height],
-      [R, 0.026 * p.height],
-      [R * 0.9, 0.032 * p.height],
+      [R * 0.97, 0.024 * p.height],
+      [R * 0.88, 0.031 * p.height],
       [R * 0.5, 0.022 * p.height],
       [0, 0.018 * p.height],
     ],
-    20,
+    18,
   );
-  asm.rigid('lacquerBlack', place(disc), rig.bones.forearmL);
+  asm.rigid('clothGreen', place(disc), rig.bones.forearmL, { shade: 'hard' });
+  // ink rim — the dark ring that draws the shield's edge against the field
+  const rim = facetedLathe(
+    [
+      [R * 0.90, 0.012 * p.height],
+      [R * 1.00, 0.022 * p.height],
+      [R * 0.995, 0.036 * p.height],
+      [R * 0.88, 0.034 * p.height],
+      [R * 0.90, 0.012 * p.height],
+    ],
+    18,
+  );
+  asm.rigid('lacquerBlack', place(rim), rig.bones.forearmL);
   if (army) {
-    // scroll ring: built flat in XY with x = arc length, then closed into a
-    // ring in the disc's own face plane before the shared placement
-    const rr = R * 0.64;
-    const strip = motifStrip(army, 2 * Math.PI * rr, R * 0.34, 0.007 * p.height, 7);
-    strip.translate(Math.PI * rr, R * 0.17, 0);
-    wrapDiscZ(strip, rr); // ring in XY, relief +Z
-    xf(strip, { r: [-Math.PI / 2, 0, 0] }); // → ring in XZ, relief +Y (disc face)
-    xf(strip, { p: [0, 0.028 * p.height, 0] });
-    asm.rigid('gold', place(strip), rig.bones.forearmL);
+    // 卷云纹 ring: one scroll authored at true proportions, instanced round
+    const scrolls = motifRing(army, {
+      radius: R * 0.70,
+      height: R * 0.24,
+      relief: 0.011 * p.height,
+      repeats: 9,
+    });
+    xf(scrolls, { r: [-Math.PI / 2, 0, 0] }); // ring in XZ, relief +Y (disc face)
+    xf(scrolls, { p: [0, 0.025 * p.height, 0] });
+    asm.rigid('gold', place(scrolls), rig.bones.forearmL);
   }
   const boss = facetedLathe(
     [
-      [0.045 * p.height, 0.022 * p.height],
-      [0.036 * p.height, 0.038 * p.height],
+      [0.048 * p.height, 0.020 * p.height],
+      [0.038 * p.height, 0.038 * p.height],
       [0.014 * p.height, 0.048 * p.height],
       [0, 0.050 * p.height],
     ],

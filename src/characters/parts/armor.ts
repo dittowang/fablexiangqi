@@ -2,12 +2,18 @@
  * Armour + garments — lamellar cuirasses, shoulder guards, armoured
  * skirts, robes, cloaks, belts, sashes and low-relief motif bands.
  *
- * The loudest army difference lives here. Han 甲: few LARGE square plates
- * in level courses, shallow flare, tight short war-skirt, 回纹 meander
- * band. Chu 甲: many SMALL scales rolled into a diagonal overlap with
+ * The loudest army difference lives here. Han 甲: SQUARE plates laced in
+ * level courses, shallow flare, tight short war-skirt, 回纹 meander band.
+ * Chu 甲: smaller pointed SCALES rolled into a diagonal overlap with
  * staggered courses, deeper flare, long sash with rear streamers, 卷云纹
  * scrollwork. Both are struck-edge surfaces: plates keep hard normals even
  * when the family is a cloth ramp (`shade: 'hard'`).
+ *
+ * ONE PLATE SIZE PER ARMY, EVERYWHERE. Cuirass, war-skirt, pauldron lames
+ * and helmet neck guard all call `course()` to get their plate count from
+ * their own radius, so nothing on the figure can drift to a coarser scale
+ * than the chest. That was the previous build's loudest remaining blocky
+ * cue: fine scales above a skirt of hip-wide tongues.
  */
 import * as THREE from 'three';
 import type { Army, ArmyPlate } from '../army';
@@ -24,17 +30,40 @@ import {
   ring,
   slab,
   wrapBandY,
+  wrapDiscZ,
   xf,
 } from './common';
 
 /** Legacy plate spec — what every unit built before the sculpt round used. */
 const LEGACY_PLATE: Record<'square' | 'curve', ArmyPlate> = {
-  square: { count: 9, height: 0.07, taper: 0.98, chamfer: 0.22, flare: 0.1, roll: 0, stagger: 0 },
-  curve: { count: 9, height: 0.07, taper: 0.8, chamfer: 0.22, flare: 0.2, roll: 0, stagger: 0 },
+  square: {
+    count: 9, width: 0, height: 0.07, overlap: 1.1,
+    taper: 0.98, chamfer: 0.22, flare: 0.1, roll: 0, stagger: 0, tip: false,
+  },
+  curve: {
+    count: 9, width: 0, height: 0.07, overlap: 1.1,
+    taper: 0.8, chamfer: 0.22, flare: 0.2, roll: 0, stagger: 0, tip: false,
+  },
 };
 
 function plateOf(army: Army, opts?: { plate?: ArmyPlate }): ArmyPlate {
   return opts?.plate ?? LEGACY_PLATE[army.square ? 'square' : 'curve'];
+}
+
+/**
+ * THE PLATE-MODULE RULE. A course wraps `radius` with plates of the army's
+ * fixed width, so the plate SIZE is identical on the cuirass, the war-skirt,
+ * a pauldron lame and a helmet neck guard, and only the COUNT changes with
+ * the radius. This is what stops a fine-scaled chest sitting above a skirt
+ * of big tongues. Returns the count and the width to hand `lamellarRow`.
+ */
+export function course(pl: ArmyPlate, radius: number, height: number, arc = Math.PI * 2): {
+  count: number;
+  plateW: number;
+} {
+  const w = pl.width * height;
+  const count = Math.max(3, Math.round((arc * radius * pl.overlap) / w));
+  return { count, plateW: (arc * radius * pl.overlap) / count };
 }
 
 export interface CuirassOpts {
@@ -64,24 +93,34 @@ export function addCuirass(asm: UnitAssembler, rig: HumanoidRig, army: Army, opt
   xf(band, { s: [1, 1, 0.8] });
   xf(band, { p: [rig.origin.x, rig.origin.y, rig.origin.z] });
   asm.rigid(army.lacquer, band, rig.bones.spine2);
-  // scale courses chest → waist
-  const rows = custom ? (army.line === 'square' ? 2 : 3) : 2;
+  // Scale courses chest → hip. The course COUNT is derived from the span so
+  // the plates lace all the way to where the skirt starts instead of
+  // stopping two courses short and leaving a bare cloth waist.
   const pitch = custom ? pl.height * 0.62 : 0.048;
+  const topY = m.chestY - 0.018 * p.height;
+  const rows = custom
+    ? Math.max(2, Math.round((topY - (m.hipY + 0.03 * p.height)) / (pitch * p.height)))
+    : 2;
   for (let i = 0; i < rows; i++) {
-    const y = m.chestY - 0.018 * p.height - i * pitch * p.height;
-    const rad = R * (1.0 - i * 0.02);
+    const y = topY - i * pitch * p.height;
+    const rad = R * (1.0 - i * 0.014);
+    const c = custom
+      ? course(pl, rad, p.height)
+      : { count: pl.count, plateW: (2 * Math.PI * rad * 1.1) / pl.count };
     const row = lamellarRow({
       radius: rad,
       y,
-      plateW: (2 * Math.PI * rad * (custom ? 1.18 : 1.1)) / pl.count,
+      plateW: c.plateW,
       plateH: pl.height * p.height,
-      plateT: (custom ? 0.009 : 0.011) * p.height,
-      count: pl.count,
+      plateT: (custom ? 0.008 : 0.011) * p.height,
+      count: c.count,
       flare: pl.flare,
       taper: pl.taper,
       chamfer: pl.chamfer,
       roll: pl.roll,
       stagger: pl.stagger * pl.height * p.height,
+      bevel: !custom,
+      tip: custom && pl.tip,
     });
     xf(row, { s: [1, 1, 0.82] });
     xf(row, { p: [rig.origin.x, rig.origin.y, rig.origin.z] });
@@ -96,7 +135,15 @@ export interface SkirtOpts {
   length?: number;
 }
 
-/** Armoured skirt: flared scale courses from the hips. */
+/**
+ * Armoured skirt: flared scale courses from the hips.
+ *
+ * The rebuilt language runs the SAME plate module as the cuirass down the
+ * skirt — the count grows with the flaring radius, the plate never does —
+ * so the armour reads as one fabric of plates from collarbone to knee. The
+ * old two courses of hip-wide tongues were the loudest blocky cue left on
+ * the figure once the body stopped being blocky.
+ */
 export function addArmorSkirt(
   asm: UnitAssembler,
   rig: HumanoidRig,
@@ -108,24 +155,33 @@ export function addArmorSkirt(
   const R = p.shoulderWidth * 0.42;
   const pl = plateOf(army, o);
   const custom = !!o.plate;
-  const rows = o.rows ?? 2;
   const len = o.length ?? 1;
+  // rebuilt: courses at the plate pitch, run to the same hem as before
+  const plateH = custom ? pl.height * p.height * 1.02 : 0.095 * len * p.height;
+  const pitch = custom ? plateH * 0.60 : 0.058 * len * p.height;
+  const rows = o.rows ?? (custom
+    ? Math.max(2, Math.round((m.hipY + 0.02 * p.height - plateH - (m.hipY - 0.113 * len * p.height)) / pitch) + 1)
+    : 2);
   for (let i = 0; i < rows; i++) {
-    const y = m.hipY + 0.02 * p.height - i * 0.058 * len * p.height;
-    const rad = R + i * 0.024 * p.height;
-    const count = custom ? Math.round(pl.count * 0.92) : 8;
+    const y = m.hipY + 0.02 * p.height - i * pitch;
+    const rad = R + i * (custom ? 0.016 : 0.024) * p.height;
+    const c = custom
+      ? course(pl, rad, p.height)
+      : { count: 8, plateW: (2 * Math.PI * rad * 1.12) / 8 };
     const row = lamellarRow({
       radius: rad,
       y,
-      plateW: (2 * Math.PI * rad * 1.12) / count,
-      plateH: 0.095 * len * p.height,
-      plateT: 0.011 * p.height,
-      count,
-      flare: (custom ? pl.flare + 0.14 : 0.28) + i * 0.1,
+      plateW: c.plateW,
+      plateH,
+      plateT: (custom ? 0.008 : 0.011) * p.height,
+      count: c.count,
+      flare: (custom ? pl.flare + 0.10 : 0.28) + i * (custom ? 0.05 : 0.1),
       taper: pl.taper,
       chamfer: pl.chamfer,
-      roll: custom ? pl.roll * 0.5 : 0,
-      stagger: custom ? pl.stagger * 0.06 * p.height : 0,
+      roll: custom ? pl.roll : 0,
+      stagger: custom ? pl.stagger * pl.height * p.height : 0,
+      bevel: !custom,
+      tip: custom && pl.tip,
     });
     xf(row, { s: [1, 1, 0.85] });
     xf(row, { p: [rig.origin.x, rig.origin.y, rig.origin.z] });
@@ -134,7 +190,22 @@ export function addArmorSkirt(
   }
 }
 
-/** Shoulder guards: fitted pauldron dome + lame hugging each shoulder. */
+/**
+ * Shoulder guards.
+ *
+ * The rebuilt language (`language: true`) is a PAULDRON, not a tab:
+ * a closed shell whose profile follows the deltoid — tucked at the shoulder
+ * seam, swelling to ~1.6× the sleeve radius over the muscle belly, then
+ * drawn back in as it turns down the arm — and under it LAMES CUT FROM THE
+ * ARMY'S OWN PLATE MODULE on an outward-facing arc, so the shoulder wears
+ * the same plates as the chest (three square ones for Han, four rolled
+ * scales for Chu) instead of inventing a shape of its own.
+ * Its axis is laid along the rig's own upper-arm direction, so armour
+ * caps the shoulder instead of hovering beside it.
+ *
+ * The legacy path (no `language`) is byte-identical to the pre-rebuild
+ * guard and is what the other twelve units still wear.
+ */
 export function addShoulderGuards(
   asm: UnitAssembler,
   rig: HumanoidRig,
@@ -143,7 +214,11 @@ export function addShoulderGuards(
 ): void {
   const { p } = rig;
   const lang = !!opts.language;
-  const seg = lang ? (army.line === 'square' ? 6 : 14) : army.square ? 6 : 8;
+  if (lang) {
+    addPauldron(asm, rig, army);
+    return;
+  }
+  const seg = army.square ? 6 : 8;
   for (const s of [1, -1] as const) {
     const suffix = s === 1 ? 'L' : 'R';
     const sh = rig.pos(`upperArm${suffix}`);
@@ -173,24 +248,79 @@ export function addShoulderGuards(
     );
     xf(lame, { p: [0, -0.026 * p.height, 0] });
     geos.push(lame);
-    if (lang && army.line === 'curve') {
-      // Chu: two further lames stepping down the arm, the last curling out
-      for (let i = 1; i <= 2; i++) {
-        const curl = facetedLathe(
-          [
-            [R * (1.12 + i * 0.04), -0.026 * p.height],
-            [R * (1.18 + i * 0.05), -0.010 * p.height],
-            [R * (1.04 + i * 0.03), 0.002 * p.height],
-          ],
-          seg,
-        );
-        xf(curl, { p: [0, -(0.024 + i * 0.022) * p.height, 0] });
-        geos.push(curl);
-      }
+    const guard = mergeGeos(geos);
+    xf(guard, { r: [0, 0, s * 0.42] });
+    xf(guard, { p: [sh.x - s * 0.006 * p.height, sh.y - 0.024 * p.height, sh.z] });
+    asm.rigid(army.lacquer, guard, rig.bones[`upperArm${suffix}`]);
+  }
+}
+
+/** The rebuilt pauldron — see `addShoulderGuards`. */
+function addPauldron(asm: UnitAssembler, rig: HumanoidRig, army: Army): void {
+  const { p } = rig;
+  const H = p.height;
+  const square = army.line === 'square';
+  const seg = square ? 8 : 10;
+  // arm axis: shoulder → elbow, so the cap sits ON the deltoid
+  for (const s of [1, -1] as const) {
+    const suffix = s === 1 ? 'L' : 'R';
+    const sh = rig.pos(`upperArm${suffix}`);
+    const el = rig.pos(`forearm${suffix}`);
+    const lean = Math.atan2(Math.abs(el.x - sh.x), Math.abs(sh.y - el.y));
+    const geos: THREE.BufferGeometry[] = [];
+    // cap shell over the deltoid — closed profile, so it has an underside
+    const cap: [number, number][] = square
+      ? [
+        [0.030 * H, -0.052 * H], // inner hem (tucked under the arm)
+        [0.079 * H, -0.048 * H], // outer hem
+        [0.083 * H, -0.018 * H], // widest, over the muscle belly
+        [0.076 * H, 0.014 * H],
+        [0.055 * H, 0.040 * H],
+        [0.026 * H, 0.054 * H],
+        [0, 0.058 * H],
+      ]
+      : [
+        // Chu sits FLATTER: a round cap on a shoulder reads as a bun, and
+        // this army's armour is scales, not a smooth dome
+        [0.028 * H, -0.046 * H],
+        [0.070 * H, -0.042 * H],
+        [0.075 * H, -0.014 * H],
+        [0.066 * H, 0.010 * H],
+        [0.046 * H, 0.030 * H],
+        [0.021 * H, 0.042 * H],
+        [0, 0.046 * H],
+      ];
+    geos.push(facetedLathe(cap, seg, square ? Math.PI / 8 : 0));
+    // lames from the army plate module, on an arc facing outboard
+    const pl = army.plate;
+    const outward = s * (Math.PI / 2);
+    const arc = Math.PI * (square ? 1.02 : 1.18);
+    const lameN = square ? 2 : 3;
+    for (let i = 0; i < lameN; i++) {
+      const rad = (square ? 0.074 : 0.068) * H + i * 0.006 * H;
+      const cs = course(pl, rad, H, arc);
+      const row = lamellarRow({
+        radius: rad,
+        y: -(0.030 + i * 0.026) * H,
+        plateW: cs.plateW,
+        plateH: pl.height * H * 0.62,
+        plateT: 0.008 * H,
+        count: cs.count,
+        phiStart: outward - arc / 2,
+        phiLength: arc,
+        flare: 0.10 + i * 0.14,
+        taper: pl.taper,
+        chamfer: pl.chamfer,
+        roll: square ? 0 : pl.roll * 0.6,
+        stagger: 0,
+        bevel: false,
+        tip: pl.tip,
+      });
+      geos.push(row);
     }
     const guard = mergeGeos(geos);
-    xf(guard, { r: [0, 0, s * (lang && army.line === 'curve' ? 0.5 : 0.42)] });
-    xf(guard, { p: [sh.x - s * 0.006 * p.height, sh.y - 0.024 * p.height, sh.z] });
+    xf(guard, { r: [0, 0, s * lean] });
+    xf(guard, { p: [sh.x + s * 0.004 * H, sh.y - 0.014 * H, sh.z - 0.002 * H] });
     asm.rigid(army.lacquer, guard, rig.bones[`upperArm${suffix}`]);
   }
 }
@@ -242,11 +372,22 @@ function huiRepeat(x0: number, u: number, h: number): THREE.Shape[] {
  * and triangulated into scattered gold slivers.
  */
 function cloudRepeat(x0: number, u: number, h: number, _flip: number): THREE.Shape[] {
-  const cx = x0 + u * 0.56, cy = h * 0.52;
-  const r0 = h * 0.30, tw = h * 0.10;
-  const N = 14, sweep = Math.PI * 1.55, a0 = Math.PI;
-  const outer: THREE.Vector2[] = [new THREE.Vector2(x0 + u * 0.02, cy + tw * 0.8)];
-  const inner: THREE.Vector2[] = [new THREE.Vector2(x0 + u * 0.02, cy - tw * 0.8)];
+  const r0 = Math.min(h * 0.33, u * 0.30), tw = Math.min(h * 0.15, u * 0.12);
+  // The coil sits at the END of the repeat and the tail runs the WHOLE way
+  // back to (just past) its start, so consecutive repeats butt into one
+  // another and the band reads as ONE rolling cloud. Authored with the coil
+  // centred mid-repeat, the tail stopped ~40% short and the ring rendered as
+  // a scatter of disconnected gold hooks — which is exactly what the shield
+  // was doing.
+  const cx = x0 + u - r0 * 1.15, cy = h * 0.52;
+  // N is the spiral's step count and it is a TRIANGLE DIAL: each step costs
+  // 2 cap tris + 2 wall tris across the extrusion, and a Chu figure wears
+  // ~17 repeats between its waist band and its shield. Ten reads as a
+  // smooth coil at codex zoom and is invisible at the gameplay camera.
+  const N = 10, sweep = Math.PI * 1.62, a0 = Math.PI;
+  const x1 = x0 - u * 0.03; // lap into the previous repeat
+  const outer: THREE.Vector2[] = [new THREE.Vector2(x1, cy + tw * 0.8)];
+  const inner: THREE.Vector2[] = [new THREE.Vector2(x1, cy - tw * 0.8)];
   for (let i = 0; i <= N; i++) {
     const t = i / N;
     const a = a0 + t * sweep;
@@ -308,6 +449,36 @@ export function motifStrip(
   return g;
 }
 
+/**
+ * A motif band closed into a ring in the XY plane, relief toward +Z — for a
+ * shield face or a roundel.
+ *
+ * TWO RULES, and breaking either is what turned the Chu shield's 卷云纹
+ * into a scatter of gold walking-sticks.
+ *
+ * 1. CENTRE THE BAND ON THE RADIUS. `wrapDiscZ` maps the band's y onto
+ *    radius, so tangential lengths scale by r/R across the band. Authored
+ *    with y ∈ [0, height] the scroll's outer coil was stretched by
+ *    (R+height)/R — over 50% on the shield — and the inner one crushed.
+ *    Centred on the radius the stretch is ±height/2R, and the caller keeps
+ *    `height ≲ 0.3·radius` so that stays under ±15%.
+ * 2. REPEAT LENGTH MUST BE SHORT AGAINST THE RADIUS. Instancing one flat
+ *    repeat by rotation (the obvious implementation) lays each repeat on a
+ *    CHORD; at the shield's radius one sixth of the circle sagged a tenth
+ *    of the disc radius inboard, so no repeat met its neighbour and the
+ *    band never closed. Wrapping the whole strip removes the failure mode
+ *    outright — every point lands on its true arc.
+ */
+export function motifRing(
+  army: Army,
+  o: { radius: number; height: number; relief: number; repeats: number },
+): THREE.BufferGeometry {
+  const circ = 2 * Math.PI * o.radius;
+  const g = bevelExtrude(motifShapes(army, circ, o.height, o.repeats), o.relief, 0, 2);
+  g.translate(0, -o.height / 2, o.relief / 2); // band centred on the radius
+  return wrapDiscZ(g, o.radius);
+}
+
 export function motifBand(army: Army, o: MotifBandOpts): THREE.BufferGeometry {
   const reps = o.repeats ?? (army.motif === 'hui' ? 10 : 8);
   const circ = 2 * Math.PI * o.radius;
@@ -352,7 +523,7 @@ export function addSash(asm: UnitAssembler, rig: HumanoidRig, army: Army): void 
       [R * 1.02, y + 0.014 * p.height],
       [R * 0.985, y + 0.028 * p.height],
     ],
-    20,
+    14,
   );
   xf(wrap, { s: [1, 1, 0.84] });
   xf(wrap, { p: [rig.origin.x, rig.origin.y, rig.origin.z] });

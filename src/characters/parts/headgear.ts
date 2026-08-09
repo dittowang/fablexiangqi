@@ -1,20 +1,25 @@
 /**
  * Headgear library — the strongest silhouette differentiator.
- *  Han soldier:  rounded 兜鍪 dome + neck guard + cheek flaps + crest knob
- *  Chu soldier:  taller swept-back bird-crest 凤翅 point
+ *  Han soldier:  兜鍪 war helmet — smooth bowl, hard cheek plates + brow
+ *                band, lamellar neck guard (`addHanWarHelmet`)
+ *  Chu soldier:  bound topknot + feather (`addChuTopknot`)
+ *  Chu rider:    taller swept-back bird-crest 凤翅 point
  *  Han advisor:  进贤冠 stepped rectangular scholar crown
  *  Chu advisor:  curved phoenix-tail plume crown
  *  Generals:     taller crested war-crowns per army language
  * All rigid to the head bone; sized from rig head length.
  */
 import * as THREE from 'three';
+import type { Army } from '../army';
 import type { UnitAssembler } from '../assembler';
 import type { HumanoidRig } from '../rig';
+import { course } from './armor';
 import { headShell } from './body';
 import {
   bevelExtrude,
   chamferRect,
   facetedLathe,
+  lamellarRow,
   loftTube,
   mergeGeos,
   ring,
@@ -30,10 +35,13 @@ function headTop(rig: HumanoidRig): THREE.Vector3 {
 }
 
 /**
- * Han rank-and-file 帻 — a cloth headwrap over the skull closed with a
- * SQUARE knot at the front, hair gathered into a bun at the back. This is
- * what the 兵马俑 infantry actually wear, and it gives the Han soldier a
- * low, square, settled head against Chu's lifted topknot.
+ * Han 帻 — a cloth headwrap over the skull closed with a SQUARE knot at the
+ * front, hair gathered into a bun at the back.
+ *
+ * NOT worn by 兵: at the gameplay camera a cloth wrap reads as a small bald
+ * ball and the figure loses its head mass entirely, which is why the
+ * soldier wears `addHanWarHelmet`. Kept — and kept correct — for the Han
+ * 仕 civil official, whose whole point is that he is NOT armoured.
  */
 export function addHanHeadwrap(asm: UnitAssembler, rig: HumanoidRig): void {
   const hl = rig.m.headLen;
@@ -80,8 +88,12 @@ export function addHanHeadwrap(asm: UnitAssembler, rig: HumanoidRig): void {
 export function addChuTopknot(asm: UnitAssembler, rig: HumanoidRig): void {
   const hl = rig.m.headLen;
   const c = rig.pos('head');
-  // swept hair mass gathered upward — same skull shell, lower at the nape
-  const hair = headShell(hl, { front: 0.688, side: 0.520, back: 0.180, grow: 0.020, top: 1.03 });
+  // swept hair mass gathered upward — same skull shell, lower at the nape.
+  // 18×6 rather than the default 24×8: the hair is a smooth-shaded black
+  // mass with no interior detail, so the extra rings only cost triangles.
+  const hair = headShell(hl, {
+    front: 0.688, side: 0.520, back: 0.180, grow: 0.020, top: 1.03, segments: 18, rows: 6,
+  });
   xf(hair, { p: [c.x, c.y, c.z] });
   asm.rigid('lacquerBlack', hair, rig.bones.head);
   // topknot column, leaning back
@@ -93,8 +105,8 @@ export function addChuTopknot(asm: UnitAssembler, rig: HumanoidRig): void {
       new THREE.Vector3(c.x, c.y + 1.40 * hl, c.z - 0.25 * hl),
     ],
     [0.13 * hl, 0.085 * hl, 0.075 * hl, 0.02 * hl],
-    10,
-    { smooth: 2 },
+    8,
+    { smooth: 1 },
   );
   asm.rigid('lacquerBlack', knot, rig.bones.head);
   // gold binding ring
@@ -128,7 +140,133 @@ export function addChuTopknot(asm: UnitAssembler, rig: HumanoidRig): void {
   }
 }
 
-/** Han 兜鍪 — dome, brim, neck guard arc, cheek flaps, small crest knob. */
+/**
+ * Han 兜鍪 — THE REBUILT WAR HELMET, and the pattern every Han armoured
+ * unit adopts in the rollout.
+ *
+ * Five parts, and the shading split is the whole point:
+ *  1. a beaten SMOOTH bowl (24-segment lathe, `shade:'smooth'`) — the one
+ *     place armour takes 分染, because a spun helmet bowl is a continuous
+ *     surface and faceting it at this size just reads as a polygon count;
+ *  2. a HARD gold brow band closing its rim, level all the way round;
+ *  3. HARD square cheek plates 顿项 hanging past the jaw — these, not the
+ *     bowl, are what makes the head read WIDE at the gameplay camera;
+ *  4. a lamellar neck guard in the army's own plate module, so the helmet
+ *     speaks the same armour language as the cuirass;
+ *  5. a small gold finial.
+ *
+ * Silhouette contract vs Chu: Han is a WIDE level block with a stub on top;
+ * Chu (`addChuTopknot`) is a narrow skull with a tall backward-leaning
+ * topknot and feather. They must never be confused with materials stripped.
+ *
+ * The bowl is a lathe, not a `headShell`: at radius 0.52·headLen it clears
+ * the widest part of the skull (0.382) everywhere, so it cannot graze the
+ * face the way a fitted shell can, and its rim stays a true circle for the
+ * band and the cheek hinges to sit on.
+ */
+export function addHanWarHelmet(asm: UnitAssembler, rig: HumanoidRig, army: Army): void {
+  const hl = rig.m.headLen;
+  const c = rig.pos('head');
+  const put = (g: THREE.BufferGeometry): THREE.BufferGeometry => xf(g, { p: [c.x, c.y, c.z] });
+  // The rim sits ABOVE the brow shelf (0.600) and above the brow ink stroke
+  // (0.582–0.612). Seating it lower buries the brows and the face loses half
+  // its 墨线 register — the eyes read as two marks with nothing over them.
+  const RIM = 0.648 * hl;
+  const R = 0.520 * hl;
+
+  // dark under-cap so no skin shows through the rim on any azimuth
+  const liner = headShell(hl, { front: 0.665, side: 0.500, back: 0.250, grow: 0.010, segments: 16, rows: 4 });
+  asm.rigid('lacquerBlack', put(liner), rig.bones.head);
+
+  // 1. the bowl — folded under at the rim so it is a closed shell
+  const bowl = facetedLathe(
+    [
+      [R * 0.86, RIM + 0.026 * hl],
+      [R * 1.01, RIM],
+      [R * 1.02, RIM + 0.070 * hl],
+      [R * 0.985, RIM + 0.175 * hl],
+      [R * 0.900, RIM + 0.285 * hl],
+      [R * 0.755, RIM + 0.385 * hl],
+      [R * 0.530, RIM + 0.470 * hl],
+      [R * 0.255, RIM + 0.525 * hl],
+      [0, RIM + 0.545 * hl],
+    ],
+    24,
+  );
+  asm.rigid(army.lacquer, put(bowl), rig.bones.head, { shade: 'smooth' });
+
+  // 2. brow band — hard gold ring on the rim, plus a squared brow plate
+  const band = ring(R * 1.035, 0.028 * hl, 24, 0.060 * hl);
+  xf(band, { p: [c.x, c.y + RIM + 0.026 * hl, c.z] });
+  asm.rigid('gold', band, rig.bones.head);
+  const brow = slab(0.44 * hl, 0.085 * hl, 0.10 * hl, 0.016 * hl);
+  xf(brow, { r: [-0.24, 0, 0] });
+  xf(brow, { p: [c.x, c.y + RIM + 0.024 * hl, c.z + R * 0.92] });
+  asm.rigid('gold', brow, rig.bones.head);
+
+  // 3. cheek plates — square, struck, hinged just below the band
+  for (const s of [1, -1]) {
+    const flap = bevelExtrude(chamferRect(0.40 * hl, 0.50 * hl, 0.050 * hl), 0.050 * hl, 0.012 * hl);
+    xf(flap, { r: [0, s * (Math.PI / 2), 0] }); // face outward along ±X
+    xf(flap, { r: [0, 0, -s * 0.055] }); // a touch of splay at the jaw
+    xf(flap, { p: [c.x + s * 0.428 * hl, c.y + 0.378 * hl, c.z - 0.035 * hl] });
+    asm.rigid(army.lacquer, flap, rig.bones.head);
+    // hinge stud on the band, where the plate hangs from
+    const stud = facetedLathe([[0.050 * hl, 0], [0.040 * hl, 0.020 * hl], [0, 0.028 * hl]], 6);
+    xf(stud, { r: [0, 0, -s * (Math.PI / 2)] });
+    xf(stud, { p: [c.x + s * R * 1.03, c.y + RIM + 0.010 * hl, c.z - 0.035 * hl] });
+    asm.rigid('gold', stud, rig.bones.head);
+  }
+
+  // 4. lamellar neck guard 顿项 — the army's own plate module, on an arc
+  //    centred on −Z. Two courses so it has the same density as the cuirass.
+  const pl = army.plate;
+  for (let i = 0; i < 2; i++) {
+    // 0.72π, NOT a half-turn: an arc wide enough to reach the ±X sides puts
+    // its end plates level with the face, where they read as red locks of
+    // hair flanking the cheeks instead of a guard behind the neck.
+    const rad = R * (1.02 + i * 0.10);
+    const arc = Math.PI * 0.72;
+    const cs = course(pl, rad, rig.p.height, arc);
+    const row = lamellarRow({
+      radius: rad,
+      y: c.y + RIM - 0.020 * hl - i * 0.170 * hl,
+      plateW: cs.plateW,
+      plateH: 0.285 * hl,
+      plateT: 0.028 * hl,
+      count: cs.count,
+      phiStart: Math.PI - arc / 2,
+      phiLength: arc,
+      flare: 0.16 + i * 0.12,
+      taper: pl.taper,
+      chamfer: pl.chamfer,
+      roll: 0,
+      stagger: 0,
+      bevel: false,
+      tip: pl.tip,
+    });
+    xf(row, { p: [c.x, 0, c.z] });
+    asm.rigid(army.lacquer, row, rig.bones.head);
+  }
+
+  // 5. finial 缨座 — a low gold seat and stub, no more; the Han head reads
+  //    by WIDTH, and a tall crest here would start impersonating Chu
+  const finial = facetedLathe(
+    [
+      [0, 0],
+      [0.115 * hl, 0.018 * hl],
+      [0.095 * hl, 0.060 * hl],
+      [0.048 * hl, 0.080 * hl],
+      [0.062 * hl, 0.135 * hl],
+      [0, 0.185 * hl],
+    ],
+    10,
+  );
+  xf(finial, { p: [c.x, c.y + RIM + 0.515 * hl, c.z] });
+  asm.rigid('gold', finial, rig.bones.head);
+}
+
+/** Han 兜鍪 (legacy) — dome, brim, neck guard arc, cheek flaps, crest knob. */
 export function addHanHelmet(asm: UnitAssembler, rig: HumanoidRig): void {
   const hl = rig.m.headLen;
   const c = rig.pos('head');

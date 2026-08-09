@@ -381,10 +381,38 @@ export function addTorso(
 // arms + hands
 // ---------------------------------------------------------------------------
 
+/**
+ * Mesh density tier for the lofted limb surfaces.
+ *
+ * THE ROLLOUT RULE: a unit that stands on the board ONCE (將/帥, 車, 炮,
+ * 馬, 象, 仕) is `hero`; 兵/卒 are `crowd`, because five of them per side
+ * pay the cost ten times over and they are never the unit the player zooms
+ * on in the codex first. `crowd` drops each limb loft by two sides and
+ * trims the Chu forearm cording from three cords to two — differences that
+ * are invisible past a hand's breadth and worth ~800 triangles a figure.
+ *
+ * `hero` is the default so every unit not yet rebuilt stays byte-identical.
+ */
+export type BodyLod = 'hero' | 'crowd';
+
+interface LodRes {
+  sleeve: number;
+  leg: number;
+  greave: number;
+  wraps: number;
+  wrapSides: number;
+}
+
+const LOD: Record<BodyLod, LodRes> = {
+  hero: { sleeve: 14, leg: 12, greave: 10, wraps: 3, wrapSides: 10 },
+  crowd: { sleeve: 12, leg: 10, greave: 8, wraps: 2, wrapSides: 8 },
+};
+
 export interface ArmOpts {
   sleeveR?: number;
   bracer?: boolean;
   wideSleeve?: boolean;
+  lod?: BodyLod;
 }
 
 /**
@@ -401,6 +429,7 @@ export function addArms(
 ): void {
   const { p, bones } = rig;
   const rr = (opts.sleeveR ?? 0.052) * p.height;
+  const res = LOD[opts.lod ?? 'hero'];
   for (const s of ['L', 'R'] as const) {
     const sh = rig.pos(`upperArm${s}`);
     const el = rig.pos(`forearm${s}`);
@@ -431,7 +460,7 @@ export function addArms(
           wr.clone().addScaledVector(foreDir, 0.022 * p.height),
         ],
         [rr * 0.96, rr * 1.06, rr * 0.94, rr * 0.96, rr * 1.24, rr * 1.55],
-        14,
+        res.sleeve,
         { section: [1, 0.95] },
       );
       asm.organic(army.cloth, sleeve, boneRec, radii);
@@ -451,7 +480,7 @@ export function addArms(
           rr * 0.98, rr * 1.10, rr * 0.90, rr * 0.83,
           rr * 0.88, rr * 0.72, rr * 0.56,
         ],
-        14,
+        res.sleeve,
         { section: [1, 0.93] },
       );
       asm.organic(army.cloth, arm, boneRec, radii);
@@ -463,7 +492,7 @@ export function addArms(
           sleeveEnd.clone().addScaledVector(foreDir, 0.008 * p.height),
         ],
         [rr * 0.9, rr * 0.98, rr * 0.86],
-        14,
+        res.sleeve,
         { section: [1, 0.93], smooth: 1 },
       );
       asm.organic(army.cloth, lip, boneRec, radii);
@@ -484,8 +513,9 @@ export function addArms(
           );
           asm.rigid('leather', cuff, bones[`forearm${s}`]);
         } else {
-          for (let i = 0; i < 3; i++) {
-            const t0 = 0.50 + i * 0.15;
+          const nWraps = res.wraps;
+          for (let i = 0; i < nWraps; i++) {
+            const t0 = 0.50 + i * (0.45 / nWraps);
             const c0 = el.clone().lerp(wr, t0);
             const c1 = el.clone().lerp(wr, t0 + 0.10);
             const wrap = loftTube(
@@ -493,7 +523,7 @@ export function addArms(
                 c1.clone().lerp(wr, 0.10)],
               [rr * 0.62, rr * 1.00 - i * rr * 0.06, rr * 1.02 - i * rr * 0.06,
                 rr * 0.98 - i * rr * 0.06, rr * 0.60],
-              10,
+              res.wrapSides,
               { section: [1, 0.9], smooth: 1 },
             );
             asm.rigid('leather', wrap, bones[`forearm${s}`]);
@@ -556,10 +586,11 @@ export function addLegs(
   asm: UnitAssembler,
   rig: HumanoidRig,
   army: Army,
-  opts: { thighR?: number; skipThighs?: boolean } = {},
+  opts: { thighR?: number; skipThighs?: boolean; lod?: BodyLod } = {},
 ): void {
   const { p, bones } = rig;
   const tr = (opts.thighR ?? 0.062) * p.height;
+  const res = LOD[opts.lod ?? 'hero'];
   for (const s of ['L', 'R'] as const) {
     const hip = rig.pos(`thigh${s}`);
     const knee = rig.pos(`shin${s}`);
@@ -588,7 +619,7 @@ export function addLegs(
     const rad = opts.skipThighs
       ? [tr * 0.80, tr * 0.78, tr * 0.80, tr * 0.62, tr * 0.46]
       : [tr * 1.00, tr * 1.04, tr * 0.86, tr * 0.78, tr * 0.80, tr * 0.62, tr * 0.46];
-    const leg = loftTube(spine, rad, 12, { section: [1, 0.96] });
+    const leg = loftTube(spine, rad, res.leg, { section: [1, 0.96] });
     asm.organic(army.cloth, leg, boneRec, radii);
 
     // greave / leg wrapping — a CAPPED sleeve that stays proud of the cloth
@@ -604,7 +635,7 @@ export function addLegs(
       // first station tucks INSIDE the trouser so the wrap emerges from the
       // cloth instead of showing a flat open rim
       [tr * 0.56, tr * 0.96, tr * 0.92, tr * 0.80, tr * 0.68],
-      10,
+      res.greave,
       { section: [1, 0.95] },
     );
     asm.rigid('leather', greave, bones[`shin${s}`]);

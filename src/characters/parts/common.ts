@@ -322,6 +322,21 @@ export interface LamellarOpts {
   roll?: number;
   /** alternating y offset between neighbours (staggered scale courses) */
   stagger?: number;
+  /**
+   * Bevel the plate rim (default true = legacy). A bevelled plate costs
+   * ~44 triangles against ~20 for a plain one, and once plate density is
+   * where it should be, an army wears 100–150 of them. The bevel highlight
+   * is sub-pixel at the gameplay camera and barely a hairline at codex
+   * zoom, so the rebuilt language turns it OFF and spends the triangles on
+   * MORE PLATES instead — which is the read that actually changed.
+   */
+  bevel?: boolean;
+  /**
+   * Draw the plate to a single point at the bottom (5-gon 甲片 scale)
+   * instead of a chamfered flat hem (6-gon square plate). Saves 4 tris a
+   * plate and is the correct Chu form: a scale hangs to a rounded tip.
+   */
+  tip?: boolean;
 }
 
 export function lamellarRow(o: LamellarOpts): THREE.BufferGeometry {
@@ -340,11 +355,15 @@ export function lamellarRow(o: LamellarOpts): THREE.BufferGeometry {
   shape.moveTo(-w / 2, 0);
   shape.lineTo(w / 2, 0);
   shape.lineTo(bw, -h + ch);
-  shape.lineTo(bw - ch, -h);
-  shape.lineTo(-bw + ch, -h);
+  if (o.tip) {
+    shape.lineTo(0, -h);
+  } else {
+    shape.lineTo(bw - ch, -h);
+    shape.lineTo(-bw + ch, -h);
+  }
   shape.lineTo(-bw, -h + ch);
   shape.closePath();
-  const plate = bevelExtrude(shape, o.plateT, o.plateT * 0.4);
+  const plate = bevelExtrude(shape, o.plateT, (o.bevel ?? true) ? o.plateT * 0.4 : 0);
   const closed = Math.abs(phiLen - Math.PI * 2) < 1e-3;
   for (let i = 0; i < o.count; i++) {
     const f = o.count === 1 ? 0.5 : i / (closed ? o.count : o.count - 1);

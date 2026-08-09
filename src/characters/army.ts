@@ -2,9 +2,10 @@
  * Army design language.
  *
  * Han 汉 — 汉代陶俑 gravity. Square right-angled construction, level
- * shoulder shelf, broad and settled, big square lamellar plates in level
+ * shoulder shelf, broad and settled, square lamellar plates laced in level
  * courses, 回纹 meander ornament, straight weapons, tight short war-skirt,
- * cinnabar lacquer over ochre cloth.
+ * cinnabar lacquer over DARK 赭石 cloth (the cloth ramp sits a full value
+ * step under skin, so a sleeve never reads as a bare arm at board range).
  *
  * Chu 楚 — 楚漆器 elasticity. S-curve silhouette, sloped shoulders and
  * curled terminations, small scales in staggered diagonal overlap, 卷云纹
@@ -36,12 +37,25 @@ export interface ArmyProportions {
   leadFoot: number;
 }
 
-/** Lamellar construction — the single loudest armour difference. */
+/**
+ * Lamellar construction — the single loudest armour difference.
+ *
+ * PLATE SCALE IS AN ARMY CONSTANT. `width`/`height` fix the SIZE of one
+ * plate as a fraction of figure height; every course anywhere on the figure
+ * (cuirass, war-skirt, pauldron lames, helmet neck guard) derives its plate
+ * COUNT from its own radius so the plates stay the same size all the way
+ * down. `count` is only the legacy per-course number still read by the
+ * twelve units that have not been rebuilt.
+ */
 export interface ArmyPlate {
-  /** plates per course around the torso */
+  /** LEGACY plates per course around the torso (pre-rebuild units) */
   count: number;
+  /** plate width, fraction of figure height — the army's plate module */
+  width: number;
   /** plate height, fraction of figure height */
   height: number;
+  /** horizontal overlap factor (1 = butt joint, 1.15 = 15% lap) */
+  overlap: number;
   /** bottom-width taper (1 = rectangular) */
   taper: number;
   /** corner chamfer fraction of min(w,h) */
@@ -52,6 +66,8 @@ export interface ArmyPlate {
   roll: number;
   /** alternating course offset, fraction of plate height */
   stagger: number;
+  /** hem form: flat chamfered plate (Han 甲片) vs pointed scale (Chu) */
+  tip: boolean;
 }
 
 export interface Army {
@@ -98,14 +114,19 @@ export const HAN: Army = {
   motif: 'hui',
   curve: 0,
   prop: { height: 0.97, shoulder: 1.08, stance: 1.22, legFrac: 0.442, leadFoot: 0 },
+  // 汉 甲片: a SQUARE plate module (width ≈ height) laced in level courses.
+  // Sixteen of them go round the cuirass where seven wide tongues used to.
   plate: {
     count: 7,
-    height: 0.082,
+    width: 0.090,
+    height: 0.086,
+    overlap: 1.14,
     taper: 0.99,
     chamfer: 0.16,
     flare: 0.08,
     roll: 0,
     stagger: 0,
+    tip: false,
   },
 };
 
@@ -125,13 +146,18 @@ export const CHU: Army = {
   motif: 'cloud',
   curve: 1,
   prop: { height: 1.04, shoulder: 0.94, stance: 0.84, legFrac: 0.474, leadFoot: 0.042 },
+  // 楚 甲片: a small rounded SCALE, taller than wide once rolled, in
+  // staggered diagonal overlap. Same module on chest, skirt and pauldron.
   plate: {
     count: 13,
-    height: 0.055,
+    width: 0.084,
+    height: 0.064,
+    overlap: 1.15,
     taper: 0.80,
     chamfer: 0.36,
     flare: 0.22,
     roll: 0.30,
     stagger: 0.30,
+    tip: true,
   },
 };

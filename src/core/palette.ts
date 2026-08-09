@@ -97,10 +97,17 @@ export const RAMPS: Record<MaterialFamily, PigmentRamp> = {
     goldRim: 0.9, // gold contour is what keeps ink lacquer readable
     silkInShadow: 0,
   },
+  // 赭石-dyed Han underlayer. Deliberately a FULL VALUE STEP under `skin`
+  // and a step under `lacquerRed`: at the old value (lit 0xc07048) a Han
+  // sleeve and a bare forearm landed in the same pigment band at the
+  // gameplay camera, so the arm read as naked, and the cuirass plates were
+  // DARKER than the tunic they were laced over, which flattened the whole
+  // torso into one red mass. Cloth under armour under flesh — in that
+  // order — is the value ladder every Han unit now stands on.
   clothRed: {
-    bands: [0xc07048, 0xa05534, 0x784026, 0x502a1a],
+    bands: [0x94502f, 0x763a21, 0x572a19, 0x371a10],
     thresholds: [0.68, 0.42, 0.2],
-    goldRim: 0.25,
+    goldRim: 0.22,
     silkInShadow: 0,
   },
   clothBlue: {

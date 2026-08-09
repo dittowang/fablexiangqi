@@ -27,8 +27,8 @@ import {
   addChuTopknot,
   addGeneralCrown,
   addHanHelmet,
-  addHanHeadwrap,
   addHanScholarCap,
+  addHanWarHelmet,
 } from './parts/headgear';
 import {
   addArmorSkirt,
@@ -204,12 +204,15 @@ function buildSoldier(army: Army): BuiltUnit {
 
   addHead(asm, rig, { army });
   addTorso(asm, rig, army);
-  addArms(asm, rig, army);
-  addLegs(asm, rig, army);
+  // 兵/卒 are the only units that stand on the board five at a time, so
+  // their limb lofts build at the `crowd` tier — see BodyLod in parts/body
+  addArms(asm, rig, army, { lod: 'crowd' });
+  addLegs(asm, rig, army, { lod: 'crowd' });
   addCuirass(asm, rig, army, { plate: army.plate });
+  // rows are DERIVED from the plate module + hem, never hand-set: that is
+  // what keeps the skirt at the same plate scale as the chest
   addArmorSkirt(asm, rig, army, {
     plate: army.plate,
-    rows: 2,
     length: army.line === 'square' ? 0.86 : 1.02,
   });
   addShoulderGuards(asm, rig, army, { language: true });
@@ -232,7 +235,7 @@ function buildSoldier(army: Army): BuiltUnit {
       repeats: 10,
       squashZ: 0.80,
     });
-    addHanHeadwrap(asm, rig);
+    addHanWarHelmet(asm, rig, army);
   } else {
     // Chu: a sash worn over the scales instead of a buckled belt, with rear
     // streamers, and the 卷云纹 scroll band riding it
@@ -240,8 +243,8 @@ function buildSoldier(army: Army): BuiltUnit {
     addMotifBand(asm, rig, army, {
       radius: p.shoulderWidth * 0.532,
       y: rig.m.waistY + 0.018 * p.height,
-      height: 0.036 * p.height,
-      relief: 0.005 * p.height,
+      height: 0.058 * p.height,
+      relief: 0.006 * p.height,
       repeats: 8,
       squashZ: 0.84,
     });
