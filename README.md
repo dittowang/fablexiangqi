@@ -144,3 +144,9 @@ Load-bearing decisions:
 | `node tools/capture.mjs …` | capture harness (still/seq/run/perf) |
 
 No multiplayer, no accounts, no backend — one human against the engine.
+
+## License
+
+GPL-3.0 — the code is free and stays free; forks and derivatives must remain
+open source. (The same model as Shattered Pixel Dungeon and Mindustry: open
+code, with packaged supporter builds as the way to pay for the project.)
