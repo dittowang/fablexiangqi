@@ -66,9 +66,23 @@ async function main() {
     headless: !opts.headed,
     args: ['--enable-gpu', '--ignore-gpu-blocklist'],
   });
+  // --mobile: real touch plumbing (isMobile + hasTouch dispatch touch
+  // events, not synthesized mouse), so touch-action / gesture handling is
+  // genuinely exercised. GPU cost is NOT simulated — a phone's frame time
+  // must still be measured on a phone.
+  const MOBILE = !!opts.mobile;
   const page = await browser.newPage({
     viewport: { width: W, height: H },
     deviceScaleFactor: DPR,
+    ...(MOBILE
+      ? {
+          isMobile: true,
+          hasTouch: true,
+          userAgent:
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) ' +
+            'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        }
+      : {}),
   });
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
   page.on('console', (m) => {
