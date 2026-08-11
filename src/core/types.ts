@@ -175,6 +175,14 @@ export interface SearchRequest {
   difficulty: Difficulty;
   /** rng seed for difficulty noise (determinism in tests) */
   seed: number;
+  /**
+   * The requester is a handheld (phone/tablet) — set it from
+   * `core/device.isHandheld()`. The worker then caps the whole think budget
+   * (search + pacing) so a phone never runs the engine flat out for the full
+   * desktop AI_TIME; see HANDHELD_MAX_THINK_MS in engine/worker.ts. Omitted
+   * or false = desktop budget, so this is purely opt-in.
+   */
+  handheld?: boolean;
 }
 
 export interface AnalyzeRequest {

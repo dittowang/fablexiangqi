@@ -9,7 +9,8 @@
 import * as THREE from 'three';
 import { clock } from './core/clock';
 import { visualRng } from './core/rng';
-import { BOARD, RENDER } from './core/config';
+import { BOARD, RENDER, UNIT_SCALE, type UnitSizeKey } from './core/config';
+import { hasHover, isCoarsePointer, isPortrait } from './core/device';
 import { bus } from './core/events';
 import { fxHooks, type MountContext } from './core/hooks';
 import { parseFen, START_FEN } from './core/notation';
@@ -66,6 +67,14 @@ rig.attachInput(renderer.domElement, {
   // dblclick-to-reset only when the dblclick hit nothing: a board square
   // keeps meaning select, a HUD control keeps its action
   hitTest: (x, y) => (hud?.hitTest(x, y) ?? null) !== null || squareAt(x, y) !== null,
+  // the codex showcase owns the pinch exactly as it owns the wheel — while
+  // it holds the rig lock a two-finger spread scales the displayed unit
+  pinch: (ratio) => {
+    if (hud?.state.screen !== 'codex') return false;
+    showcase.wheel(Math.log(ratio) / 0.0012, 0);
+    frameShowcase();
+    return true;
+  },
 });
 
 const params = new URLSearchParams(location.search);
@@ -177,6 +186,26 @@ const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const ndc = new THREE.Vector2();
 const hitPoint = new THREE.Vector3();
 
+/**
+ * Board picking radius in square units. A mouse keeps the authored 0.44 (a
+ * 12%-of-a-square dead band around every intersection rejects sloppy clicks).
+ * A finger cannot aim that well and a phone's square is far fewer CSS px than
+ * a desktop's, so on coarse pointers the radius grows until the target is at
+ * least TOUCH_PICK_PX across — capped just below 0.5 so a deliberate tap on
+ * the table apron still misses the board instead of landing on the edge file.
+ */
+const TOUCH_PICK_PX = 21;
+const probeA = new THREE.Vector3();
+const probeB = new THREE.Vector3();
+function pickRadius(): number {
+  if (!isCoarsePointer()) return 0.44;
+  probeA.set(0, 0, 0).project(rig.camera);
+  probeB.set(BOARD.spacing, 0, 0).project(rig.camera);
+  const px = Math.abs(probeB.x - probeA.x) * innerWidth * 0.5;
+  if (!(px > 1)) return 0.44;
+  return Math.min(0.48, Math.max(0.44, TOUCH_PICK_PX / px));
+}
+
 function squareAt(clientX: number, clientY: number): number | null {
   ndc.set((clientX / innerWidth) * 2 - 1, -(clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, rig.camera);
@@ -186,7 +215,8 @@ function squareAt(clientX: number, clientY: number): number | null {
   const x = Math.round(fx);
   const y = Math.round(fy);
   if (x < 0 || x >= FILES || y < 0 || y >= RANKS) return null;
-  if (Math.abs(fx - x) > 0.44 || Math.abs(fy - y) > 0.44) return null;
+  const rad = pickRadius();
+  if (Math.abs(fx - x) > rad || Math.abs(fy - y) > rad) return null;
   return sq(x, y);
 }
 
@@ -206,28 +236,35 @@ function handleHudAction(action: HudAction): void {
   if (action.startsWith('codex-tab-')) {
     hud?.setCodexTab(Number(action.slice('codex-tab-'.length)) as PieceType);
     showcase.show(codexKind());
+    frameShowcase();
     return;
   }
   switch (action) {
     case 'codex-open':
       hud?.openCodex('menu');
       showcase.enter(codexKind());
+      frameShowcase();
       return;
     case 'codex-open-play':
       hud?.openCodex('play');
       showcase.enter(codexKind());
+      frameShowcase();
       return;
     case 'codex-exit':
       showcase.exit();
       hud?.closeOverlay();
+      // the board framing may be stale (a rotation while the codex was open)
+      applyViewFrame();
       return;
     case 'codex-army-han':
       hud?.setCodexArmy(RED);
       showcase.show(codexKind());
+      frameShowcase();
       return;
     case 'codex-army-chu':
       hud?.setCodexArmy(1 as Side);
       showcase.show(codexKind());
+      frameShowcase();
       return;
     case 'rules-open':
       hud?.openRules(hud.state.screen === 'play' ? 'play' : 'menu');
@@ -328,14 +365,53 @@ if (!debugMode) import('./game/review').then((m) => m.setupReview(controller, un
 
 let downX = 0;
 let downY = 0;
+/** pointers currently down on the canvas — a tap is only a tap while the
+ *  gesture stayed single-touch (the second finger of a pinch must never
+ *  select a square when it lifts) */
+const downIds = new Set<number>();
+let gestureMulti = false;
+/**
+ * Click-vs-drag slop. A mouse is precise, a finger rolls several px while
+ * pressing — 6px would turn half the taps on a phone into camera orbits.
+ */
+const dragSlop = (): number => (isCoarsePointer() ? 10 : 6);
+/** a drag inside the portrait codex text panel scrolls it instead of
+ *  spinning the showcased unit */
+let panelDragging = false;
+let panelLastY = 0;
+
+function inCodexPanel(x: number, y: number): boolean {
+  if (hud?.state.screen !== 'codex') return false;
+  const r = hud.codexPanelRect();
+  return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+}
+
 renderer.domElement.addEventListener('pointermove', (e) => {
   hud?.pointerMove(e.clientX, e.clientY);
   const overHud = hud?.hitTest(e.clientX, e.clientY) ?? null;
   if (overlayOpen()) {
     // codex/rules own the pointer: board hover is paused; codex drags spin
-    // the showcased unit (the camera rig is locked by the showcase)
-    showcase.dragMove(e.clientX);
+    // the showcased unit (the camera rig is locked by the showcase), except
+    // inside the portrait text panel, where a drag scrolls the copy
+    if (panelDragging) {
+      hud?.scrollCodexPanel(e.clientY - panelLastY);
+      panelLastY = e.clientY;
+      return;
+    }
+    if (!gestureMulti) showcase.dragMove(e.clientX);
     renderer.domElement.style.cursor = overHud ? 'pointer' : 'default';
+    return;
+  }
+  // HOVER AFFORDANCES: on a device with no hovering pointer, pointermove only
+  // ever arrives DURING a drag, so a hover lift would both never read as
+  // hover and stick to whatever piece the finger passed over last. Selection
+  // carries the "picked up" reading there instead (bus.on('select') lifts the
+  // selected piece); the mouse path below is untouched.
+  if (!hasHover()) {
+    if (hoveredId !== null) {
+      if (hoveredId !== selectedId) units.setLift(hoveredId, null);
+      hoveredId = null;
+    }
     return;
   }
   const square = overHud ? null : squareAt(e.clientX, e.clientY);
@@ -350,16 +426,40 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   renderer.domElement.style.cursor = overHud || newHover !== null ? 'pointer' : 'default';
 });
 renderer.domElement.addEventListener('pointerdown', (e) => {
+  downIds.add(e.pointerId);
+  if (downIds.size > 1) {
+    // a pinch/second finger: cancel the pending tap, the showcase spin and
+    // any panel scroll drag
+    gestureMulti = true;
+    hud?.pointerCancel();
+    showcase.endDrag();
+    panelDragging = false;
+    return;
+  }
   downX = e.clientX;
   downY = e.clientY;
   hud?.pointerDown(e.clientX, e.clientY);
-  // free-space drags on the codex screen rotate the showcased unit
+  // free-space drags on the codex screen rotate the showcased unit; drags
+  // that start in the (portrait) text panel scroll it
   if (hud?.state.screen === 'codex' && hud.hitTest(e.clientX, e.clientY) === null) {
-    showcase.beginDrag(e.clientX);
+    if (inCodexPanel(e.clientX, e.clientY)) {
+      panelDragging = true;
+      panelLastY = e.clientY;
+    } else {
+      showcase.beginDrag(e.clientX);
+    }
   }
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
+  const wasMulti = gestureMulti;
+  downIds.delete(e.pointerId);
+  if (downIds.size === 0) gestureMulti = false;
   showcase.endDrag();
+  panelDragging = false;
+  if (wasMulti) {
+    hud?.pointerCancel();
+    return;
+  }
   const action = hud?.pointerUp(e.clientX, e.clientY) ?? null;
   if (action) {
     handleHudAction(action);
@@ -367,14 +467,25 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   }
   if (overlayOpen()) return; // board input is paused under the overlays
   if (e.button !== 0) return;
-  if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return; // drag, not click
+  if (Math.hypot(e.clientX - downX, e.clientY - downY) > dragSlop()) return; // drag, not click
   const square = squareAt(e.clientX, e.clientY);
   if (square !== null) controller.clickSquare(square);
+});
+// a cancelled pointer (OS gesture, capture loss) must not leave a stamp
+// pressed or the showcase mid-drag
+renderer.domElement.addEventListener('pointercancel', (e) => {
+  downIds.delete(e.pointerId);
+  if (downIds.size === 0) gestureMulti = false;
+  hud?.pointerCancel();
+  showcase.endDrag();
+  panelDragging = false;
 });
 // codex zoom — the camera rig's own wheel handler is a no-op while the
 // showcase holds the rig lock, so this listener owns the wheel there
 renderer.domElement.addEventListener('wheel', (e) => {
-  if (hud?.state.screen === 'codex') showcase.wheel(e.deltaY, e.deltaMode);
+  if (hud?.state.screen !== 'codex') return;
+  showcase.wheel(e.deltaY, e.deltaMode);
+  frameShowcase();
 });
 
 // ---------------------------------------------------------------------------
@@ -498,11 +609,56 @@ function loop(nowMs: number): void {
 }
 requestAnimationFrame(loop);
 
-addEventListener('resize', () => {
+// ---------------------------------------------------------------------------
+// viewport → camera framing
+// ---------------------------------------------------------------------------
+
+/**
+ * Publish the viewport and the bands the HUD paints over. The rig derives the
+ * distance that fits the whole 9×10 board into what is left — on a wide
+ * window that is the historical framing, on a phone in portrait it pulls back
+ * until the board fits the width. Re-applied on resize AND orientationchange:
+ * a phone rotates mid-game, and the layout is never latched.
+ */
+function applyViewFrame(snap = false): void {
+  rig.setViewFrame(
+    { w: innerWidth, h: innerHeight, reserve: hud?.boardReserve() ?? { top: 0, right: 0, bottom: 0, left: 0 } },
+    { snap },
+  );
+}
+
+/**
+ * Seat the codex showcase unit inside the HUD's showcase window. The stage
+ * (game/showcase.ts) authors its pose for the desktop three-column codex —
+ * window left of centre — while the portrait codex stacks the window above
+ * the text panel, so integration re-aims after every pose the stage sets.
+ */
+function frameShowcase(): void {
+  if (!hud || hud.state.screen !== 'codex') return;
+  const w = hud.showcaseWindow();
+  if (isPortrait()) {
+    // the stage's authored distance frames the unit for the wide desktop
+    // window; the stacked portrait window is a third of the height, so the
+    // unit is re-fitted into it — the stage's own zoom (wheel/pinch) is
+    // folded in so the gesture still scales the unit
+    const key = codexKind().split('-')[1] as UnitSizeKey;
+    const zoom = showcase.probe().zoom || 1;
+    rig.fitSubjectHeight(UNIT_SCALE[key], (w.h * 0.66) / zoom);
+  }
+  rig.aimAtScreenPoint(w.x + w.w / 2, w.y + w.h / 2);
+}
+
+function onViewportChange(): void {
   pipeline.setSize(innerWidth, innerHeight, adaptive.dpr);
   rig.camera.aspect = innerWidth / innerHeight;
   rig.camera.updateProjectionMatrix();
-});
+  applyViewFrame();
+  frameShowcase();
+}
+addEventListener('resize', onViewportChange);
+addEventListener('orientationchange', onViewportChange);
+// boot framing: snap (no spring) so the very first frame is already fitted
+applyViewFrame(true);
 
 // ---------------------------------------------------------------------------
 // __fx — capture/test API
@@ -648,6 +804,33 @@ fx.debug.hud = {
   buttons: () => hud?.buttonRects() ?? [],
   /** move labels exactly as the record panel renders them (lang-aware) */
   recordLabels: () => hud?.recordLabels() ?? [],
+  /** portrait layout probes: reserved board bands + codex panel scroll */
+  reserve: () => hud?.boardReserve() ?? null,
+  codexScroll: () => hud?.codexScroll() ?? null,
+  showcaseWindow: () => hud?.showcaseWindow() ?? null,
+};
+
+// input probes (mobile touch verification: what a gesture actually did to
+// the selection, the board marks and the picked-up reading)
+fx.debug.input = {
+  selected: () => selectedId,
+  hovered: () => hoveredId,
+  /** lit legal-move/capture marks currently on the board */
+  marks: () => {
+    let n = 0;
+    board.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh && m.visible && o.userData.silhouette === 'hide') n++;
+    });
+    return n;
+  },
+  /** the unit's ACTUAL applied lift in world units (not the requested one) */
+  lift: (id: number) => units.unit(id)?.built.root.position.y ?? 0,
+  pickRadius: () => pickRadius(),
+  squareAt: (x: number, y: number) => squareAt(x, y),
+  coarse: () => isCoarsePointer(),
+  hover: () => hasHover(),
+  dragSlop: () => dragSlop(),
 };
 
 // language probes (i18n verification: toggle + WXF record assertions)

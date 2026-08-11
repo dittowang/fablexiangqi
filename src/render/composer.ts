@@ -19,9 +19,27 @@
  * Tunables are exposed on `pipeline.uniforms` (normalThreshold,
  * depthThreshold, suppressScale, edgeStrength) and debug isolation modes
  * via setDebugMode('full' | 'sobel' | 'hull').
+ *
+ * RENDER TIER (render/tier.ts, latched at boot). Three things vary:
+ *
+ *  - MSAA samples on the color target (desktop 4, handheld 0 — the inverted
+ *    hull already inks every silhouette, so MSAA was only smoothing lines
+ *    that are drawn explicitly).
+ *  - Prepass scale: the normal+depth target may be smaller than the color
+ *    target (handheld 0.5 → a quarter of the prepass fill). The Sobel kernel
+ *    walks prepass texels, so `uTexel` follows the PREPASS size, and the
+ *    Sobel thresholds are renormalized (see uSobelScale below).
+ *  - Sobel on/off: with `sobel: false` the prepass target is never allocated,
+ *    the prepass scene render is skipped, and the Sobel block is compiled out
+ *    of the composite shader entirely (18 texture fetches gone).
+ *
+ * Targets are allocated once from the latched tier; setSize only changes
+ * their dimensions, never their format or sample count.
  */
 import * as THREE from 'three';
 import { updateOutlineView } from './outlines';
+import { maxPixelRatio, registerRenderStats, tierProfile } from './tier';
+import { attachActiveSun } from './shadows';
 
 export type GongbiDebugMode = 'full' | 'sobel' | 'hull';
 
@@ -38,29 +56,41 @@ const COMPOSITE_FRAG = /* glsl */ `
 #include <packing>
 
 uniform sampler2D tColor;
+uniform int uMode;          // 0 full, 1 sobel-only, 2 hull-only (sobel off)
+
+#ifdef SOBEL
 uniform sampler2D tNormal;
 uniform sampler2D tDepth;
-uniform vec2 uTexel;
+uniform vec2 uTexel;        // PREPASS texel size (may be coarser than color)
 uniform float uNormalThreshold;
 uniform float uDepthThreshold;
 uniform float uSuppressScale;
 uniform float uEdgeStrength;
+// prepass-resolution normalization = 1/prepassScale. Every Sobel term is a
+// finite difference over prepass texels, so halving the prepass resolution
+// doubles the gradient across any smoothly varying surface; all three
+// thresholds scale with it so the mask keeps its world-space shape instead
+// of washing whole curved panels in ink. Exactly 1.0 at full res.
+uniform float uSobelScale;
 uniform vec3 uInkTint;      // multiply tint of the sobel ink (slightly warm)
 uniform float uCameraNear;
 uniform float uCameraFar;
 uniform float uEdgeFar;     // view distance beyond which sobel is muted
-uniform int uMode;          // 0 full, 1 sobel-only, 2 hull-only (sobel off)
+#endif
 
 varying vec2 vUv;
 
+#ifdef SOBEL
 float viewDist(vec2 uv) {
   float d = texture2D(tDepth, uv).x;
   return -perspectiveDepthToViewZ(d, uCameraNear, uCameraFar);
 }
+#endif
 
 void main() {
   vec3 color = texture2D(tColor, vUv).rgb;
 
+#ifdef SOBEL
   // 3x3 Sobel over the normal buffer and linearized depth
   vec2 o = uTexel;
   vec3 n00 = texture2D(tNormal, vUv + vec2(-o.x, -o.y)).rgb;
@@ -89,11 +119,14 @@ void main() {
   // relative depth gradient — scale-invariant near and far
   float dRel = sqrt(dgx * dgx + dgy * dgy) / max(0.05, d11);
 
-  float nEdge = smoothstep(uNormalThreshold, uNormalThreshold * 1.8, nGrad);
-  float dEdge = smoothstep(uDepthThreshold, uDepthThreshold * 2.2, dRel);
+  float nThr = uNormalThreshold * uSobelScale;
+  float dThr = uDepthThreshold * uSobelScale;
+  float sThr = uSuppressScale * uSobelScale;
+  float nEdge = smoothstep(nThr, nThr * 1.8, nGrad);
+  float dEdge = smoothstep(dThr, dThr * 2.2, dRel);
   // silhouette-scale depth jump → the inverted hull already owns this line;
   // Sobel yields so the two systems never double up
-  float sil = smoothstep(uSuppressScale, uSuppressScale * 1.5, dRel);
+  float sil = smoothstep(sThr, sThr * 1.5, dRel);
   // no ink past the play space — the backdrop's slow depth ramp must never
   // read as a crease (uEdgeFar in view-distance world units)
   float farMask = 1.0 - smoothstep(uEdgeFar * 0.75, uEdgeFar, d11);
@@ -109,6 +142,11 @@ void main() {
   if (uMode == 2) edge = 0.0; // hull isolation: composite without sobel
 
   vec3 outCol = color * mix(vec3(1.0), uInkTint, edge);
+#else
+  // no interior-line pass on this tier: the inverted hull is the only line
+  // system, and the composite is a straight resolve of the color target
+  vec3 outCol = color;
+#endif
   gl_FragColor = vec4(outCol, 1.0);
   #include <colorspace_fragment>
 }
@@ -126,8 +164,9 @@ export class GongbiPipeline {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private colorTarget: THREE.WebGLRenderTarget;
-  private normalTarget: THREE.WebGLRenderTarget;
-  private normalOverride: THREE.MeshNormalMaterial;
+  /** null when the tier runs without the interior-line pass */
+  private normalTarget: THREE.WebGLRenderTarget | null = null;
+  private normalOverride: THREE.MeshNormalMaterial | null = null;
   private compositeMat: THREE.ShaderMaterial;
   private compositeScene: THREE.Scene;
   private compositeCamera: THREE.OrthographicCamera;
@@ -135,11 +174,31 @@ export class GongbiPipeline {
   private cssW = 2;
   private cssH = 2;
   private dpr = 1;
+  /** latched tier settings — never re-read, so target formats never change */
+  private readonly msaaSamples: number;
+  private readonly prepassScale: number;
+  private readonly sobel: boolean;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+
+    const profile = tierProfile();
+    this.msaaSamples = profile.msaaSamples;
+    this.prepassScale = profile.prepassScale;
+    this.sobel = profile.sobel;
+
+    // Own the tier's DPR ceiling BEFORE allocating anything: main.ts sizes
+    // the renderer from RENDER.maxPixelRatio (a desktop number), and the
+    // adaptive governor's first apply() would otherwise force an immediate
+    // reallocation of every target on a handheld.
+    const ceiling = maxPixelRatio();
+    if (renderer.getPixelRatio() > ceiling) {
+      const css = renderer.getSize(new THREE.Vector2());
+      renderer.setPixelRatio(ceiling);
+      renderer.setSize(css.x, css.y, false);
+    }
 
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const dw = Math.max(2, size.x);
@@ -149,7 +208,7 @@ export class GongbiPipeline {
     this.cssH = dh / this.dpr;
 
     this.colorTarget = new THREE.WebGLRenderTarget(dw, dh, {
-      samples: 4,
+      samples: this.msaaSamples,
       depthBuffer: true,
       stencilBuffer: false,
       minFilter: THREE.LinearFilter,
@@ -157,18 +216,22 @@ export class GongbiPipeline {
     });
     this.colorTarget.texture.colorSpace = THREE.SRGBColorSpace;
 
-    const depthTex = new THREE.DepthTexture(dw, dh, THREE.UnsignedIntType);
-    depthTex.format = THREE.DepthFormat;
-    this.normalTarget = new THREE.WebGLRenderTarget(dw, dh, {
-      depthBuffer: true,
-      stencilBuffer: false,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      depthTexture: depthTex,
-    });
-    this.normalTarget.texture.colorSpace = THREE.NoColorSpace;
-
-    this.normalOverride = new THREE.MeshNormalMaterial();
+    const pw = Math.max(2, Math.round(dw * this.prepassScale));
+    const ph = Math.max(2, Math.round(dh * this.prepassScale));
+    let depthTex: THREE.DepthTexture | null = null;
+    if (this.sobel) {
+      depthTex = new THREE.DepthTexture(pw, ph, THREE.UnsignedIntType);
+      depthTex.format = THREE.DepthFormat;
+      this.normalTarget = new THREE.WebGLRenderTarget(pw, ph, {
+        depthBuffer: true,
+        stencilBuffer: false,
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthTexture: depthTex,
+      });
+      this.normalTarget.texture.colorSpace = THREE.NoColorSpace;
+      this.normalOverride = new THREE.MeshNormalMaterial();
+    }
 
     this.uniforms = {
       normalThreshold: { value: 0.45 },
@@ -181,13 +244,15 @@ export class GongbiPipeline {
       name: 'gongbi-composite',
       vertexShader: COMPOSITE_VERT,
       fragmentShader: COMPOSITE_FRAG,
+      defines: this.sobel ? { SOBEL: '1' } : {},
       depthTest: false,
       depthWrite: false,
       uniforms: {
         tColor: { value: this.colorTarget.texture },
-        tNormal: { value: this.normalTarget.texture },
+        tNormal: { value: this.normalTarget?.texture ?? null },
         tDepth: { value: depthTex },
-        uTexel: { value: new THREE.Vector2(1 / dw, 1 / dh) },
+        uTexel: { value: new THREE.Vector2(1 / pw, 1 / ph) },
+        uSobelScale: { value: this.sobelScaleFor() },
         uNormalThreshold: this.uniforms.normalThreshold,
         uDepthThreshold: this.uniforms.depthThreshold,
         uSuppressScale: this.uniforms.suppressScale,
@@ -198,6 +263,30 @@ export class GongbiPipeline {
         uEdgeFar: { value: 34 }, // board diag ~14 + max orbit 22 headroom
         uMode: { value: 0 },
       },
+    });
+
+    registerRenderStats({
+      composer: () => ({
+        colorPx: this.colorTarget.width * this.colorTarget.height,
+        msaaSamples: this.msaaSamples,
+        prepassPx: this.normalTarget ? this.normalTarget.width * this.normalTarget.height : 0,
+        canvasPx: Math.round(this.cssW * this.dpr) * Math.round(this.cssH * this.dpr),
+        dpr: this.dpr,
+        scenePasses: this.normalTarget ? 2 : 1,
+        meshes: this.countMeshes(),
+        // the pose the pipeline is actually rendering with — an A/B of two
+        // tiers is only valid if this is identical in both
+        camera: {
+          x: +this.camera.position.x.toFixed(4),
+          y: +this.camera.position.y.toFixed(4),
+          z: +this.camera.position.z.toFixed(4),
+          fov: this.camera.fov,
+          aspect: +this.camera.aspect.toFixed(6),
+        },
+      }),
+      // shadow-rig verification: the play scene has no casters (see
+      // shadows.ts attachActiveSun), so a capture has to opt them in
+      attachShadows: () => attachActiveSun(this.scene),
     });
     this.compositeScene = new THREE.Scene();
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMat);
@@ -215,18 +304,66 @@ export class GongbiPipeline {
     return this.mode;
   }
 
+  /**
+   * Sobel threshold normalization. Every Sobel term is a finite difference
+   * over prepass texels, so halving the prepass resolution doubles the
+   * gradient across any smoothly varying surface: ALL THREE thresholds must
+   * scale by exactly 1/prepassScale to keep the same world-space mask.
+   *
+   * It must be exactly 1/prepassScale and nothing else. An earlier version
+   * normalized against a fixed desktop reference height instead; that
+   * over-scaled `suppressScale`, which stopped the silhouette-scale depth
+   * jumps from being suppressed, so the Sobel re-inked every contour the
+   * hull already owned — a fat muddy smear along every silhouette, verified
+   * by capture. Where they'd double, Sobel yields; the suppression threshold
+   * is what enforces that, and it is only meaningful at the prepass's own
+   * scale.
+   *
+   * Exactly 1.0 on desktop (prepassScale 1), and a multiply by 1.0 is
+   * bit-exact, so the desktop composite is numerically unchanged.
+   */
+  private sobelScaleFor(): number {
+    return 1 / this.prepassScale;
+  }
+
+  /**
+   * Scene mesh census for cost reporting: how many visible meshes there are,
+   * how many of those are inverted hulls (the outline system's draw-call
+   * surcharge in the color pass), and how many actually cast shadows (a
+   * cascade with no casters costs its clears and its per-fragment samples
+   * while producing nothing). Debug only — traverses the scene.
+   */
+  private countMeshes(): { visible: number; hull: number; caster: number } {
+    let visible = 0;
+    let hull = 0;
+    let caster = 0;
+    this.scene.traverse((o) => {
+      if (!(o as THREE.Mesh).isMesh || !o.visible) return;
+      visible++;
+      if (o.userData.outlineHull) hull++;
+      if ((o as THREE.Mesh).castShadow) caster++;
+    });
+    return { visible, hull, caster };
+  }
+
+  /** Resize both targets and every resolution-derived uniform. */
+  private resizeTargets(dw: number, dh: number): void {
+    this.colorTarget.setSize(dw, dh);
+    const pw = Math.max(2, Math.round(dw * this.prepassScale));
+    const ph = Math.max(2, Math.round(dh * this.prepassScale));
+    this.normalTarget?.setSize(pw, ph);
+    (this.compositeMat.uniforms.uTexel.value as THREE.Vector2).set(1 / pw, 1 / ph);
+  }
+
   /** w/h in CSS px; dpr multiplies into the device-pixel target sizes. */
   setSize(w: number, h: number, dpr: number): void {
+    const clamped = Math.min(dpr, maxPixelRatio());
     this.cssW = w;
     this.cssH = h;
-    this.dpr = dpr;
-    this.renderer.setPixelRatio(dpr);
+    this.dpr = clamped;
+    this.renderer.setPixelRatio(clamped);
     this.renderer.setSize(w, h, false);
-    const dw = Math.max(2, Math.round(w * dpr));
-    const dh = Math.max(2, Math.round(h * dpr));
-    this.colorTarget.setSize(dw, dh);
-    this.normalTarget.setSize(dw, dh);
-    (this.compositeMat.uniforms.uTexel.value as THREE.Vector2).set(1 / dw, 1 / dh);
+    this.resizeTargets(Math.max(2, Math.round(w * clamped)), Math.max(2, Math.round(h * clamped)));
   }
 
   render(_dt: number): void {
@@ -234,9 +371,10 @@ export class GongbiPipeline {
     const size = r.getDrawingBufferSize(new THREE.Vector2());
     if (size.x !== this.colorTarget.width || size.y !== this.colorTarget.height) {
       // follow external renderer resizes (main.ts owns the canvas size)
-      this.colorTarget.setSize(size.x, size.y);
-      this.normalTarget.setSize(size.x, size.y);
-      (this.compositeMat.uniforms.uTexel.value as THREE.Vector2).set(1 / size.x, 1 / size.y);
+      this.dpr = r.getPixelRatio();
+      this.cssW = size.x / this.dpr;
+      this.cssH = size.y / this.dpr;
+      this.resizeTargets(size.x, size.y);
     }
     updateOutlineView(this.camera, size.y);
     this.compositeMat.uniforms.uCameraNear.value = this.camera.near;
@@ -255,16 +393,19 @@ export class GongbiPipeline {
     const prevAutoClear = r.autoClear;
     r.autoClear = true;
 
-    // --- 1. normal + depth prepass ---
-    for (const h of hulls) h.visible = false;
-    this.scene.background = null;
-    this.scene.overrideMaterial = this.normalOverride;
-    r.setRenderTarget(this.normalTarget);
-    r.setClearColor(0x8080ff, 1); // "flat facing-camera" normal, far depth
-    r.clear();
-    r.render(this.scene, this.camera);
-    this.scene.overrideMaterial = prevOverride;
-    this.scene.background = prevBackground;
+    // --- 1. normal + depth prepass (skipped entirely on a tier without the
+    // interior-line pass: this is a WHOLE extra scene render) ---
+    if (this.normalTarget) {
+      for (const h of hulls) h.visible = false;
+      this.scene.background = null;
+      this.scene.overrideMaterial = this.normalOverride;
+      r.setRenderTarget(this.normalTarget);
+      r.setClearColor(0x8080ff, 1); // "flat facing-camera" normal, far depth
+      r.clear();
+      r.render(this.scene, this.camera);
+      this.scene.overrideMaterial = prevOverride;
+      this.scene.background = prevBackground;
+    }
 
     // --- 2. color pass (MSAA) ---
     if (this.mode !== 'sobel') for (const h of hulls) h.visible = true;
@@ -281,8 +422,8 @@ export class GongbiPipeline {
 
   dispose(): void {
     this.colorTarget.dispose();
-    this.normalTarget.dispose();
-    this.normalOverride.dispose();
+    this.normalTarget?.dispose();
+    this.normalOverride?.dispose();
     this.compositeMat.dispose();
   }
 }

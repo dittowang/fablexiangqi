@@ -22,8 +22,10 @@
  * (c) BOOK — ~40 legal lines, 中炮 mainlines 10-12 plies deep, and the
  *     seeded consult probabilities (easy 0.35 / medium 0.65 / hard 1.0).
  *
- * (d) TIME BUDGETS — searchMove with pace (as the worker passes for game
- *     moves) produces think times within +-15% of AI_TIME per tier.
+ * (d) TIME BUDGETS — the think time a player experiences (searchMove's own
+ *     compute plus the `paceMs` the worker then waits out on a timer) lands
+ *     within +-15% of AI_TIME per tier, and searchMove itself never waits.
+ *     The end-to-end worker proof lives in tests/pacing.test.ts.
  */
 import { describe, expect, it } from 'vitest';
 import { AI_TIME } from '../src/core/config';
@@ -368,13 +370,13 @@ describe('opening book', () => {
 });
 
 // ---------------------------------------------------------------------------
-// (d) AI_TIME budgets — real think times via pace (as the worker passes)
+// (d) AI_TIME budgets — presented think time = compute + returned paceMs
 // ---------------------------------------------------------------------------
 
 describe('AI_TIME think budgets', () => {
   const MID_FEN = 'r1bakab1r/9/1cn3nc1/p1p1p1p1p/9/2P6/P3P1P1P/1CN1C1N2/9/R1BAKAB1R w';
 
-  it('each tier thinks within +-15% of its AI_TIME budget', () => {
+  it('each tier presents a think time within +-15% of its AI_TIME budget', () => {
     for (const d of ['easy', 'medium', 'hard'] as Difficulty[]) {
       const budget = AI_TIME[d];
       const pos = Position.fromFen(MID_FEN);
@@ -384,12 +386,19 @@ describe('AI_TIME think budgets', () => {
         difficulty: d,
         seed: 3,
         useBook: false,
-        pace: true,
       });
       const elapsed = Date.now() - t0;
-      console.log(`[timing] ${d}: budget ${budget}ms, actual ${elapsed}ms, depth ${r.depth}`);
+      // what the player experiences: the search's own time plus the leftover
+      // budget the worker waits out on a timer before posting 'done'
+      const presented = elapsed + r.paceMs;
+      console.log(
+        `[timing] ${d}: budget ${budget}ms, compute ${elapsed}ms + pace ${r.paceMs}ms = ${presented}ms, depth ${r.depth}`,
+      );
       expect(r.move).not.toBeNull();
-      expect(elapsed).toBeGreaterThanOrEqual(budget * 0.85);
+      expect(presented).toBeGreaterThanOrEqual(budget * 0.85);
+      expect(presented).toBeLessThanOrEqual(budget * 1.15);
+      // and searchMove never waits: a tier that satisfies its depth cap early
+      // returns early — the pacing is the caller's to honour, asynchronously
       expect(elapsed).toBeLessThanOrEqual(budget * 1.15);
     }
   }, 30_000);

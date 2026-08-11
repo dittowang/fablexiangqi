@@ -93,6 +93,7 @@ export const CAMERA = {
   far: 120,
   /** default orbit */
   defaultPitchDeg: 50,
+  /** fallback when no view frame has been published yet (see fit* below) */
   defaultDistance: 13.2,
   minDistance: 2.6,
   maxDistance: 24,
@@ -116,8 +117,32 @@ export const CAMERA = {
    *  bursts can't teleport the dolly */
   zoomExp: 0.0012,
   zoomMaxStep: 240,
+  /** pinch zoom: per-move ratio clamp so a jumped/synthetic touch pair can
+   *  never teleport the dolly (the gesture is otherwise 1:1 with the finger
+   *  spread — a pinch that doubles the span halves the distance) */
+  pinchMaxStep: 1.6,
   /** input-lock watchdog: any lock older than this auto-releases */
   lockWatchdogS: 4,
+  // -- aspect-aware framing (CameraRig.setViewFrame) ------------------------
+  /** the board box the default framing must contain: half-extents from the
+   *  board centre (outer grid lines are ±4 files / ±4.5 ranks at spacing 1)
+   *  and the height of the tallest unit assembly standing on it */
+  fitHalfX: 4,
+  fitHalfZ: 4.5,
+  fitTop: 1.5,
+  /** painterly margin left around that box. The desktop value is calibrated
+   *  so a 1500×940 window fits at exactly the historical defaultDistance
+   *  13.2; a handheld trades margin for board size (a phone has none to
+   *  spare). */
+  fitPad: 1.22,
+  fitPadHandheld: 1.1,
+  /** zoom-out clamp relative to the fitted distance: on a narrow viewport
+   *  the fit alone exceeds maxDistance, and the player must still be able to
+   *  pull back past the whole board */
+  fitMaxScale: 1.45,
+  /** cap on the screen-space pan that centres the board inside the free
+   *  rect (world units) — keeps the shadow cascade focus near the table */
+  fitAimMax: 2.5,
 };
 
 export const INTRO = {

@@ -20,10 +20,20 @@
  *
  * The rig also drives setKeyLight so band shading and shadowing always
  * agree on the sun direction.
+ *
+ * RENDER TIER (render/tier.ts, latched at boot). On `cascades: 1` the rig
+ * collapses to a SINGLE whole-board cascade (light1 takes the far extent,
+ * light2 is never created): at phone framing the board already fits inside
+ * one cascade's footprint, and each extra cascade costs a full caster pass
+ * over every shadow-casting mesh in the scene, every frame. GongbiMaterial
+ * already compiles a single-cascade path (`NUM_DIR_LIGHT_SHADOWS > 0`).
+ * `normalBias` is derived from the cascade's world texel size there, since
+ * the desktop values were hand-tuned for 2048-texel maps at their own
+ * extents and do not transfer to a coarser map.
  */
 import * as THREE from 'three';
-import { RENDER } from '../core/config';
 import { setKeyLight } from './GongbiMaterial';
+import { registerRenderStats, tierProfile } from './tier';
 
 const NEAR_EXTENT = 7; // world units, near cascade ortho box edge
 const FAR_EXTENT = 20; // covers the board footprint even under a low sun
@@ -48,14 +58,38 @@ export function setSunDirection(d: THREE.Vector3): void {
   activeSun?.setDirection(d);
 }
 
+/**
+ * Verification hook: turn on cast/receive for every mesh under `root` on the
+ * ACTIVE sun. Returns false if no sun is registered.
+ *
+ * NOTE for whoever owns main.ts: the shipped game never calls `attach()` at
+ * all, so no mesh in the play scene has `castShadow` — the cascades render
+ * empty maps every frame while every gongbi fragment still pays the shadow
+ * lookups. This hook exists so the cascade rig can be verified by capture
+ * (`__fx.debug.render.attachShadows()`) independently of that gap.
+ */
+export function attachActiveSun(root: THREE.Object3D): boolean {
+  if (!activeSun) return false;
+  activeSun.attach(root);
+  return true;
+}
+
 export class CascadeSun {
   readonly group = new THREE.Group();
-  readonly light1: THREE.DirectionalLight; // near cascade
-  readonly light2: THREE.DirectionalLight; // far cascade
+  /** near cascade — or, on a single-cascade tier, the ONE whole-board map */
+  readonly light1: THREE.DirectionalLight;
+  /** far cascade; null on a single-cascade tier */
+  readonly light2: THREE.DirectionalLight | null;
   private readonly dir = new THREE.Vector3(0.45, 0.8, 0.35).normalize();
+  private readonly mapSize: number;
+  private readonly nearExtent: number;
 
   constructor(renderer?: THREE.WebGLRenderer) {
     this.group.name = 'cascadeSun';
+    const profile = tierProfile();
+    this.mapSize = profile.shadowMapSize;
+    const single = profile.cascades < 2;
+    this.nearExtent = single ? FAR_EXTENT : NEAR_EXTENT;
 
     const makeLight = (extent: number, mapSize: number, bias: number, normalBias: number) => {
       const l = new THREE.DirectionalLight(0xffffff, 1);
@@ -76,17 +110,33 @@ export class CascadeSun {
 
     // bias tuned against captures: faceted lathe geometry must show zero
     // acne, and plinth contact shadows must stay attached (no peter-panning)
-    this.light1 = makeLight(NEAR_EXTENT, RENDER.shadowMapSize, -0.0002, 0.015);
-    this.light2 = makeLight(FAR_EXTENT, RENDER.shadowMapSize, -0.0002, 0.03);
-
-    // order matters: near first → directional shadow slot 0
-    this.group.add(this.light1, this.light1.target);
-    this.group.add(this.light2, this.light2.target);
+    if (single) {
+      // one whole-board cascade. normalBias scales with the world size of a
+      // shadow texel — ~3 texels, which is what the desktop far cascade's
+      // hand-tuned 0.03 works out to at 20/2048.
+      this.light1 = makeLight(FAR_EXTENT, this.mapSize, -0.0002, (3 * FAR_EXTENT) / this.mapSize);
+      this.light2 = null;
+      this.group.add(this.light1, this.light1.target);
+    } else {
+      this.light1 = makeLight(NEAR_EXTENT, this.mapSize, -0.0002, 0.015);
+      this.light2 = makeLight(FAR_EXTENT, this.mapSize, -0.0002, 0.03);
+      // order matters: near first → directional shadow slot 0
+      this.group.add(this.light1, this.light1.target);
+      this.group.add(this.light2, this.light2.target);
+    }
 
     if (renderer) {
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFShadowMap;
     }
+
+    registerRenderStats({
+      shadows: () => ({
+        mapSize: this.mapSize,
+        cascades: this.light2 ? 2 : 1,
+        shadowTexels: this.mapSize * this.mapSize * (this.light2 ? 2 : 1),
+      }),
+    });
 
     this.setDirection(this.dir);
     this.update(new THREE.Vector3(0, 0, 0));
@@ -96,14 +146,18 @@ export class CascadeSun {
   setDirection(v3: THREE.Vector3): void {
     this.dir.copy(v3).normalize();
     setKeyLight(this.dir);
-    this.place(this.light2, new THREE.Vector3(0, 0, 0));
+    // the board-fixed cascade: light2 when there are two, light1 when it is
+    // the only one (it covers the whole board and never follows the camera)
+    this.place(this.light2 ?? this.light1, new THREE.Vector3(0, 0, 0));
   }
 
   /**
    * Per-frame: recenters the near cascade on the camera target, clamped to
-   * the board rectangle. Far cascade stays board-fixed.
+   * the board rectangle. Far cascade stays board-fixed. On a single-cascade
+   * tier the one map already covers the whole board, so it stays put.
    */
   update(cameraTargetWorld: THREE.Vector3): void {
+    if (!this.light2) return;
     const c = new THREE.Vector3(
       THREE.MathUtils.clamp(cameraTargetWorld.x, -BOARD_CLAMP_X, BOARD_CLAMP_X),
       0,
@@ -111,7 +165,7 @@ export class CascadeSun {
     );
     // snap the near-cascade center to shadow-texel increments so the map
     // doesn't shimmer as the camera target drifts
-    const texel = NEAR_EXTENT / RENDER.shadowMapSize;
+    const texel = this.nearExtent / this.mapSize;
     c.x = Math.round(c.x / texel) * texel;
     c.z = Math.round(c.z / texel) * texel;
     this.place(this.light1, c);
@@ -148,7 +202,7 @@ export class CascadeSun {
 
   dispose(): void {
     this.light1.shadow.dispose();
-    this.light2.shadow.dispose();
+    this.light2?.shadow.dispose();
     this.group.removeFromParent();
   }
 }

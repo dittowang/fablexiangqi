@@ -258,9 +258,11 @@ export function mount(ctx: MountContext): void {
     }
   });
 
-  // debug surface for scenarios
+  // debug surface for scenarios — merged onto whatever render/tier.ts already
+  // installed (tier / profile / stats), never replacing it
   const dbg = (window.__fx?.debug ?? {}) as Record<string, unknown>;
   dbg.render = {
+    ...((dbg.render ?? {}) as Record<string, unknown>),
     pipeline,
     sun,
     adaptive,

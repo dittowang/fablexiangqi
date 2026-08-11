@@ -78,6 +78,88 @@ export interface CodexEnv {
   pressed: string | null;
   dpr: number;
   addButton(id: string, r: Rect): void;
+  /** portrait (stacked) layout instead of the three-column one */
+  portrait?: boolean;
+  /** minimum interactive stamp height in CSS px (0 = fine pointer) */
+  tapMin?: number;
+  /** safe-area insets (notch / home indicator) */
+  safe?: { top: number; right: number; bottom: number; left: number };
+  /** vertical scroll of the piece text panel, CSS px (portrait) */
+  panelScroll?: number;
+  /** the renderer reports how far the panel can scroll (portrait) */
+  setPanelScrollMax?(max: number): void;
+}
+
+const NO_SAFE = { top: 0, right: 0, bottom: 0, left: 0 };
+
+/**
+ * Codex screen geometry. One function so the painter, the pointer hit tests
+ * and the 3D showcase framing can never disagree about where the window is.
+ *
+ * LANDSCAPE  three columns: piece tabs | live 3D window | text panel.
+ * PORTRAIT   stacked: a horizontal tab strip, the window, the army stamps,
+ *            then a scrolling text panel — 390px cannot carry three columns.
+ */
+export interface CodexLayout {
+  portrait: boolean;
+  /** live 3D showcase window (the silk is punched out here) */
+  win: Rect;
+  /** piece text panel */
+  panel: Rect;
+  /** tab strip: stamp height + the run's origin */
+  tab: { h: number; x: number; y: number; gap: number; vertical: boolean };
+  /** army stamp row */
+  army: { size: number; y: number };
+  /** exit cross centre */
+  exit: { x: number; y: number };
+  /** title baseline (top) */
+  titleY: number;
+}
+
+export function codexLayout(
+  W: number,
+  H: number,
+  u: number,
+  portrait: boolean,
+  tapMin = 0,
+  safe = NO_SAFE,
+): CodexLayout {
+  if (!portrait) {
+    const panelW = 392 * u;
+    const railW = 128 * u;
+    const tabH = Math.max(46 * u, tapMin);
+    return {
+      portrait: false,
+      win: { x: railW + 34 * u, y: 84 * u, w: W - panelW - railW - 78 * u, h: H - 178 * u },
+      panel: { x: W - panelW - 16 * u, y: 30 * u, w: panelW, h: H - 54 * u },
+      tab: { h: tabH, x: (railW - tabH) / 2 + 14 * u, y: 0, gap: 0, vertical: true },
+      army: { size: Math.max(44 * u, tapMin), y: 0 },
+      exit: { x: W - 30 * u, y: 30 * u },
+      titleY: 26 * u,
+    };
+  }
+  // portrait: everything stacks, and interactive stamps are finger-sized
+  const uu = Math.max(1, u);
+  const m = 12 + Math.max(safe.left, safe.right);
+  const tabH = Math.max(42 * uu, tapMin);
+  const asz = Math.max(40 * uu, tapMin);
+  const titleY = safe.top + 8;
+  const tabY = titleY + 30 * uu;
+  const enGap = getLang() === 'en' ? 12 * uu : 0;
+  const winY = tabY + tabH + enGap + 10;
+  // the window takes about a third of the height, the panel keeps the rest
+  const winH = Math.max(160, Math.min(H * 0.3, 320 * uu));
+  const panelY = winY + winH + asz + 22;
+  const panelBottom = H - safe.bottom - 10;
+  return {
+    portrait: true,
+    win: { x: m, y: winY, w: W - m * 2, h: winH },
+    panel: { x: m - 2, y: panelY, w: W - (m - 2) * 2, h: Math.max(120, panelBottom - panelY) },
+    tab: { h: tabH, x: m, y: tabY, gap: 0, vertical: false },
+    army: { size: asz, y: winY + winH + 10 },
+    exit: { x: W - m - 10 - safe.right, y: titleY + 12 * uu },
+    titleY,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -408,6 +490,8 @@ export class CodexRenderer {
   private chromeCache: { canvas: HTMLCanvasElement; key: string } | null = null;
   private panelCache: { canvas: HTMLCanvasElement; key: string } | null = null;
   private rulesCache: { canvas: HTMLCanvasElement; key: string } | null = null;
+  /** painted height of the cached piece panel (portrait scroll extent) */
+  private panelContentH = 0;
 
   /**
    * Language switched (ui:lang): drop every text-bearing cache. The cache
@@ -571,19 +655,14 @@ export class CodexRenderer {
     army: Side,
     env: CodexEnv,
   ): void {
-    const panelW = 392 * u;
-    const railW = 128 * u;
-    const win: Rect = {
-      x: railW + 34 * u,
-      y: 84 * u,
-      w: W - panelW - railW - 78 * u,
-      h: H - 178 * u,
-    };
+    const L = codexLayout(W, H, u, !!env.portrait, env.tapMin ?? 0, env.safe ?? NO_SAFE);
+    const win = L.win;
+    const uu = L.portrait ? Math.max(1, u) : u;
 
     // static chrome (cached): full-screen silk backing with the showcase
     // window punched out, window frame, title, rotate hint
     const lang = getLang();
-    const chrome = this.cached('chromeCache', `${lang}|${W}x${H}|${env.dpr}`, W, H, env.dpr, (c) => {
+    const chrome = this.cached('chromeCache', `${lang}|${L.portrait ? 'p' : 'l'}|${W}x${H}|${env.dpr}`, W, H, env.dpr, (c) => {
       silkPanel(
         c,
         { x: -6, y: -6, w: W + 12, h: H + 12 },
@@ -612,69 +691,105 @@ export class CodexRenderer {
       c.stroke();
       c.restore();
       // title above the window — zh: Kaiti 棋子图鉴; en: serif
-      const ts = 34 * u;
+      const ts = L.portrait ? 22 * uu : 34 * u;
+      const titleX = L.portrait ? W / 2 - 14 * uu : win.x + win.w / 2;
       const title = czh('codex.title');
       if (lang === 'en') {
-        latinText(c, title, win.x + win.w / 2, 28 * u, 30 * u, {
+        latinText(c, title, titleX, L.portrait ? L.titleY : 28 * u, L.portrait ? 20 * uu : 30 * u, {
           color: css(GOLD_DEEP, 0.95),
           weight: 600,
           align: 'center',
-          tracking: 2.2 * u,
+          tracking: L.portrait ? 1.2 : 2.2 * u,
         });
       } else {
-        kaiText(c, title, win.x + win.w / 2, 26 * u, ts, css(GOLD_DEEP, 0.95), {
+        kaiText(c, title, titleX, L.titleY, ts, css(GOLD_DEEP, 0.95), {
           align: 'center',
           jitterSeed: 311,
           gap: ts * 0.12,
         });
       }
-      // rotate/zoom hint under the army stamps
-      c.save();
-      c.font = `${(13 * u).toFixed(1)}px ${copyFont()}`;
-      c.fillStyle = css(INK, 0.55);
-      c.textAlign = 'center';
-      c.textBaseline = 'top';
-      c.fillText(czh('codex.hint.rotate'), win.x + win.w / 2, win.y + win.h + 12 * u + 44 * u + 16 * u);
-      c.restore();
+      // rotate/zoom hint under the army stamps (landscape only — portrait
+      // spends every pixel below the window on the piece text)
+      if (!L.portrait) {
+        c.save();
+        c.font = `${(13 * u).toFixed(1)}px ${copyFont()}`;
+        c.fillStyle = css(INK, 0.55);
+        c.textAlign = 'center';
+        c.textBaseline = 'top';
+        c.fillText(
+          czh('codex.hint.rotate'),
+          win.x + win.w / 2,
+          win.y + win.h + 12 * u + 44 * u + 16 * u,
+        );
+        c.restore();
+      }
     });
     if (chrome) ctx.drawImage(chrome, 0, 0, W, H);
 
-    // left rail: 7 both-army piece tabs as vertical seal stamps (EN adds a
-    // small serif name under each stamp so the tabs read without hanzi)
-    const tabH = 46 * u;
-    const tabRectH = tabH * (0.52 * 2 + 0.42);
-    const gap = lang === 'en' ? 19 * u : 12 * u;
-    let ty = Math.max(84 * u, (H - CODEX_TAB_ORDER.length * (tabRectH + gap)) / 2);
-    for (let i = 0; i < CODEX_TAB_ORDER.length; i++) {
-      const t = CODEX_TAB_ORDER[i];
-      const id = `codex-tab-${t}`;
-      const chars = PIECE_CHARS[t][0] + PIECE_CHARS[t][1];
-      const active = t === tab;
-      const r = sealStamp(ctx, chars, (railW - tabH) / 2 + 14 * u, ty, tabH, {
-        seed: 320 + i,
-        vertical: true,
-        mode: active ? 'yin' : 'yang',
-        glow: active ? 0.7 : env.hover === id ? 0.5 : 0,
-        lift: env.hover === id && env.pressed !== id,
-        pressed: env.pressed === id,
-        alpha: active ? 0.98 : 0.82,
-      });
-      if (lang === 'en') {
-        latinText(ctx, czh(PIECE_PAGES[t].nameKey), r.x + r.w / 2, r.y + r.h + 3 * u, 9.5 * u, {
-          color: active ? css(GOLD_DEEP, 0.95) : css(INK, 0.62),
-          weight: active ? 600 : 400,
-          align: 'center',
+    // piece tabs — a vertical rail of two-character stamps in landscape, a
+    // horizontal strip of the shown army's single character in portrait (a
+    // 390px row cannot carry seven two-character stamps at finger size)
+    const tabH = L.tab.h;
+    if (L.portrait) {
+      const n = CODEX_TAB_ORDER.length;
+      const gapP = Math.max(4, (W - L.tab.x * 2 - n * tabH) / (n - 1));
+      let tx = L.tab.x;
+      for (let i = 0; i < n; i++) {
+        const t = CODEX_TAB_ORDER[i];
+        const id = `codex-tab-${t}`;
+        const active = t === tab;
+        const r = sealStamp(ctx, PIECE_CHARS[t][army], tx, L.tab.y, tabH, {
+          seed: 320 + i,
+          mode: active ? 'yin' : 'yang',
+          glow: active ? 0.7 : env.pressed === id ? 0.5 : 0,
+          pressed: env.pressed === id,
+          alpha: active ? 0.98 : 0.8,
         });
+        if (lang === 'en') {
+          latinText(ctx, czh(PIECE_PAGES[t].nameKey), r.x + r.w / 2, r.y + r.h + 2, 8.5 * uu, {
+            color: active ? css(GOLD_DEEP, 0.95) : css(INK, 0.62),
+            weight: active ? 600 : 400,
+            align: 'center',
+          });
+        }
+        env.addButton(id, { x: r.x - 2, y: r.y - 4, w: r.w + 4, h: r.h + 10 });
+        tx += tabH + gapP;
       }
-      env.addButton(id, { x: r.x - 4, y: r.y - 4, w: r.w + 8, h: r.h + 8 });
-      ty += tabRectH + gap;
+    } else {
+      const tabRectH = tabH * (0.52 * 2 + 0.42);
+      const gap = lang === 'en' ? 19 * u : 12 * u;
+      let ty = Math.max(84 * u, (H - CODEX_TAB_ORDER.length * (tabRectH + gap)) / 2);
+      for (let i = 0; i < CODEX_TAB_ORDER.length; i++) {
+        const t = CODEX_TAB_ORDER[i];
+        const id = `codex-tab-${t}`;
+        const chars = PIECE_CHARS[t][0] + PIECE_CHARS[t][1];
+        const active = t === tab;
+        const r = sealStamp(ctx, chars, L.tab.x, ty, tabH, {
+          seed: 320 + i,
+          vertical: true,
+          mode: active ? 'yin' : 'yang',
+          glow: active ? 0.7 : env.hover === id ? 0.5 : 0,
+          lift: env.hover === id && env.pressed !== id,
+          pressed: env.pressed === id,
+          alpha: active ? 0.98 : 0.82,
+        });
+        if (lang === 'en') {
+          latinText(ctx, czh(PIECE_PAGES[t].nameKey), r.x + r.w / 2, r.y + r.h + 3 * u, 9.5 * u, {
+            color: active ? css(GOLD_DEEP, 0.95) : css(INK, 0.62),
+            weight: active ? 600 : 400,
+            align: 'center',
+          });
+        }
+        env.addButton(id, { x: r.x - 4, y: r.y - 4, w: r.w + 8, h: r.h + 8 });
+        ty += tabRectH + gap;
+      }
     }
 
-    // army stamps + rotate hint under the window
-    const asz = 44 * u;
-    const agap = 22 * u;
+    // army stamps under the window
+    const asz = L.army.size;
+    const agap = L.portrait ? 26 : 22 * u;
     let ax = win.x + win.w / 2 - asz - agap / 2;
-    const ay = win.y + win.h + 12 * u;
+    const ay = L.portrait ? L.army.y : win.y + win.h + 12 * u;
     for (const a of CODEX_ARMIES) {
       const id = a.side === RED ? 'codex-army-han' : 'codex-army-chu';
       const active = a.side === army;
@@ -708,30 +823,99 @@ export class CodexRenderer {
       ax += asz + agap;
     }
 
-    // right panel (cached per lang/tab/army/size — fully hover-independent)
-    const pr: Rect = { x: W - panelW - 16 * u, y: 30 * u, w: panelW, h: H - 54 * u };
+    // piece panel (cached per lang/tab/army/size — fully hover-independent).
+    // Portrait paints into a TALLER offscreen than the visible panel and
+    // blits a window of it: the copy, two diagrams and the tip cannot fit a
+    // phone's remaining height, so the panel scrolls under the finger.
+    const pr = L.panel;
+    const overscroll = L.portrait ? 2.4 : 1;
+    // portrait caps the cache at 2× device pixels — a 3× tall panel canvas
+    // costs more memory than the sharpness is worth on a phone
+    const pdpr = L.portrait ? Math.min(env.dpr, 2) : env.dpr;
     const panel = this.cached(
       'panelCache',
-      `${lang}|${tab}|${army}|${W}x${H}|${env.dpr}`,
+      `${lang}|${tab}|${army}|${L.portrait ? 'p' : 'l'}|${Math.round(pr.w)}x${Math.round(pr.h)}|${pdpr}`,
       pr.w,
-      pr.h,
-      env.dpr,
-      (c) => this.renderPiecePanel(c, { x: 0, y: 0, w: pr.w, h: pr.h }, u, tab, army, env),
+      pr.h * overscroll,
+      pdpr,
+      (c) => {
+        this.panelContentH = this.renderPiecePanel(
+          c,
+          { x: 0, y: 0, w: pr.w, h: pr.h * overscroll },
+          u,
+          tab,
+          army,
+          env,
+        );
+      },
     );
-    if (panel) ctx.drawImage(panel, pr.x, pr.y, pr.w, pr.h);
+    const maxScroll = Math.max(0, this.panelContentH - pr.h);
+    env.setPanelScrollMax?.(maxScroll);
+    const scroll = Math.max(0, Math.min(maxScroll, env.panelScroll ?? 0));
+    if (panel) {
+      ctx.drawImage(
+        panel,
+        0,
+        scroll * pdpr,
+        panel.width,
+        Math.min(panel.height - scroll * pdpr, pr.h * pdpr),
+        pr.x,
+        pr.y,
+        pr.w,
+        pr.h,
+      );
+      if (maxScroll > 1) {
+        // parchment fades where the copy runs under the panel edge, so a
+        // scrolled page reads as a scroll and not as a clipped panel
+        const fade = 16;
+        if (scroll > 1) {
+          const g = ctx.createLinearGradient(0, pr.y, 0, pr.y + fade);
+          g.addColorStop(0, css(SILK, 0.95));
+          g.addColorStop(1, css(SILK, 0));
+          ctx.fillStyle = g;
+          ctx.fillRect(pr.x, pr.y, pr.w, fade);
+        }
+        if (scroll < maxScroll - 1) {
+          const g = ctx.createLinearGradient(0, pr.y + pr.h - fade, 0, pr.y + pr.h);
+          g.addColorStop(0, css(SILK, 0));
+          g.addColorStop(1, css(SILK, 0.95));
+          ctx.fillStyle = g;
+          ctx.fillRect(pr.x, pr.y + pr.h - fade, pr.w, fade);
+        }
+        // scroll cue: a gold thread down the panel's right margin
+        const trackH = pr.h - 20;
+        const thumb = Math.max(24, (trackH * pr.h) / this.panelContentH);
+        const ty2 = pr.y + 10 + ((trackH - thumb) * scroll) / maxScroll;
+        ctx.fillStyle = css(INK, 0.16);
+        ctx.fillRect(pr.x + pr.w - 5, pr.y + 10, 2.5, trackH);
+        ctx.fillStyle = css(GOLD_DEEP, 0.8);
+        ctx.fillRect(pr.x + pr.w - 5, ty2, 2.5, thumb);
+      }
+    }
 
     // exit cross (top-right, review-strip language)
-    this.exitCross(ctx, W - 30 * u, 30 * u, u, 'codex-exit', env);
+    this.exitCross(ctx, L.exit.x, L.exit.y, u, 'codex-exit', env);
   }
 
+  /** the codex text panel rect (integration: routing scroll drags) */
+  panelRect(W: number, H: number, u: number, env: CodexEnv): Rect {
+    return codexLayout(W, H, u, !!env.portrait, env.tapMin ?? 0, env.safe ?? NO_SAFE).panel;
+  }
+
+  /** paints the piece page; returns the content height (portrait scrolling) */
   private renderPiecePanel(
     ctx: CanvasRenderingContext2D,
     r: Rect,
-    u: number,
+    u0: number,
     tab: PieceType,
     army: Side,
     env: CodexEnv,
-  ): void {
+  ): number {
+    // READABILITY FLOOR: `u` shrinks with the viewport, but body copy on a
+    // phone must not shrink with it — 15u at u=0.62 is a 9px teaching
+    // sentence. Portrait pins the panel's own scale near 1 and scrolls
+    // instead of shrinking.
+    const u = env.portrait ? Math.max(u0, 0.95) : u0;
     const page = PIECE_PAGES[tab];
     silkPanel(ctx, r, { seed: 350 + tab, alpha: 0.94, weave: 0.7, rag: 3.4 });
     const pad = 26 * u;
@@ -835,11 +1019,11 @@ export class CodexRenderer {
       color: css(INK, 0.62),
     });
     y += 10 * u;
-    this.copy(ctx, czh(page.tipKey), x, y, 14.5 * u, wAvail, {
+    y += this.copy(ctx, czh(page.tipKey), x, y, 14.5 * u, wAvail, {
       color: css(CRIMSON_DEEP, 0.88),
       bullet: true,
     });
-    void env;
+    return y - r.y + 18 * u;
   }
 
   // -- rules screen ---------------------------------------------------------
@@ -853,41 +1037,53 @@ export class CodexRenderer {
     env: CodexEnv,
   ): void {
     const pi = Math.max(0, Math.min(RULES_PAGES.length - 1, pageIdx));
+    const portrait = !!env.portrait;
+    const safe = env.safe ?? NO_SAFE;
 
     // dim the stage (live — cheap flat fill)
     ctx.fillStyle = css(INK, 0.32);
     ctx.fillRect(0, 0, W, H);
 
-    const pw = Math.min(920 * u, W - 70 * u);
-    const ph = Math.min(660 * u, H - 90 * u);
+    // portrait takes nearly the whole screen: at 390px a centred 920u page
+    // would leave the diagram and the bullets fighting over ~90px each
+    const pw = portrait
+      ? W - 16 - safe.left - safe.right
+      : Math.min(920 * u, W - 70 * u);
+    const ph = portrait
+      ? H - 16 - safe.top - safe.bottom
+      : Math.min(660 * u, H - 90 * u);
     const px = (W - pw) / 2;
-    const py = (H - ph) / 2 - 8 * u;
+    const py = portrait ? safe.top + 8 : (H - ph) / 2 - 8 * u;
 
     // the whole page is static per (page, size) — cached; only the pager
     // arrows and the exit cross react to hover and stay live
     const pageCv = this.cached(
       'rulesCache',
-      `${getLang()}|${pi}|${W}x${H}|${env.dpr}`,
+      `${getLang()}|${pi}|${portrait ? 'p' : 'l'}|${Math.round(pw)}x${Math.round(ph)}|${env.dpr}`,
       pw,
       ph,
       env.dpr,
-      (c) => this.paintRulesPage(c, pw, ph, u, pi, env.dpr),
+      (c) => this.paintRulesPage(c, pw, ph, u, pi, env.dpr, portrait),
     );
     if (pageCv) ctx.drawImage(pageCv, px, py, pw, ph);
 
-    const cy = py + ph - 46 * u;
-    const asz = 30 * u;
+    const uu = portrait ? Math.max(1, u) : u;
+    const cy = py + ph - (portrait ? 40 * uu : 46 * u);
+    const asz = portrait ? Math.max(26, 28 * uu) : 30 * u;
+    // finger-sized hit boxes; the painted arrow keeps its drawn size
+    const tr = Math.max(asz, (env.tapMin ?? 0) / 2);
+    const spread = portrait ? Math.min(pw / 2 - tr - 8, 118 * uu) : 130 * u;
     if (pi > 0) {
       const id = 'rules-prev';
-      inkArrow(ctx, px + pw / 2 - 130 * u, cy, asz * (env.hover === id ? 1.14 : 1), -1, env.hover === id ? css(CINNABAR, 0.95) : KIT.ink, 430);
-      env.addButton(id, { x: px + pw / 2 - 130 * u - asz, y: cy - asz, w: asz * 2, h: asz * 2 });
+      inkArrow(ctx, px + pw / 2 - spread, cy, asz * (env.hover === id ? 1.14 : 1), -1, env.hover === id ? css(CINNABAR, 0.95) : KIT.ink, 430);
+      env.addButton(id, { x: px + pw / 2 - spread - tr, y: cy - tr, w: tr * 2, h: tr * 2 });
     }
     if (pi < RULES_PAGES.length - 1) {
       const id = 'rules-next';
-      inkArrow(ctx, px + pw / 2 + 130 * u, cy, asz * (env.hover === id ? 1.14 : 1), 1, env.hover === id ? css(CINNABAR, 0.95) : KIT.ink, 431);
-      env.addButton(id, { x: px + pw / 2 + 130 * u - asz, y: cy - asz, w: asz * 2, h: asz * 2 });
+      inkArrow(ctx, px + pw / 2 + spread, cy, asz * (env.hover === id ? 1.14 : 1), 1, env.hover === id ? css(CINNABAR, 0.95) : KIT.ink, 431);
+      env.addButton(id, { x: px + pw / 2 + spread - tr, y: cy - tr, w: tr * 2, h: tr * 2 });
     }
-    this.exitCross(ctx, px + pw - 26 * u, py + 26 * u, u, 'rules-exit', env);
+    this.exitCross(ctx, px + pw - 26 * uu, py + 26 * uu, uu, 'rules-exit', env);
   }
 
   /** static page content, painted at panel-local coordinates */
@@ -895,10 +1091,18 @@ export class CodexRenderer {
     ctx: CanvasRenderingContext2D,
     pw: number,
     ph: number,
-    u: number,
+    u0: number,
     pageIdx: number,
     dpr: number,
+    portrait = false,
   ): void {
+    // same readability floor as the piece panel: rules copy is the one thing
+    // a beginner must be able to read on a phone
+    const u = portrait ? Math.max(u0, 0.95) : u0;
+    if (portrait) {
+      this.paintRulesPagePortrait(ctx, pw, ph, u, pageIdx, dpr);
+      return;
+    }
     const page = RULES_PAGES[pageIdx];
     silkPanel(ctx, { x: 0, y: 0, w: pw, h: ph }, { seed: 400 + pageIdx, alpha: 0.97, weave: 0.65, rag: 4 });
 
@@ -1010,6 +1214,100 @@ export class CodexRenderer {
     }
   }
 
+  /**
+   * Portrait rules page: the two-column (diagram | bullets) body cannot
+   * survive a 390px width — the text column would be ~90px. It stacks
+   * instead: heading, diagram sized from whatever the bullets leave over,
+   * then the bullets, with the pips and pager beneath.
+   */
+  private paintRulesPagePortrait(
+    ctx: CanvasRenderingContext2D,
+    pw: number,
+    ph: number,
+    u: number,
+    pageIdx: number,
+    dpr: number,
+  ): void {
+    const page = RULES_PAGES[pageIdx];
+    silkPanel(ctx, { x: 0, y: 0, w: pw, h: ph }, { seed: 400 + pageIdx, alpha: 0.97, weave: 0.65, rag: 4 });
+    const pad = 16 * u;
+    const hs = 34 * u;
+    sealStamp(ctx, czhArt('rules.button'), pad, 14 * u, hs, { seed: 410, alpha: 0.95 });
+    ctx.save();
+    ctx.font = `600 ${(21 * u).toFixed(1)}px ${copyFont()}`;
+    ctx.fillStyle = KIT.ink;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(czh(page.titleKey), pad + hs * 1.46 + 12 * u, 14 * u + hs / 2);
+    ctx.restore();
+    const ruleY = 14 * u + hs + 12 * u;
+    inkStroke(ctx, [[pad, ruleY], [pw - pad, ruleY]], 1.6 * u, css(GOLD_DEEP, 0.7), 420 + pageIdx, 0.8);
+
+    // measure the bullets first — the diagram takes whatever is left
+    const bodySize = 15.5 * u;
+    const lineH = bodySize * (getLang() === 'en' ? 1.48 : 1.62);
+    const textW = pw - pad * 2;
+    let bulletsH = 0;
+    for (const key of page.bodyKeys) {
+      const lines = this.wrap(ctx, czh(key), `${bodySize.toFixed(1)}px ${copyFont()}`, textW - bodySize * 1.1);
+      bulletsH += lines.length * lineH + 8 * u;
+    }
+    const bodyTop = ruleY + 12 * u;
+    const pagerH = 62 * u;
+    const avail = ph - bodyTop - pagerH - bulletsH;
+    const spec = page.diagrams[0];
+    let y = bodyTop;
+    if (spec && avail > 90) {
+      const [x0, y0, x1, y1] = spec.zone;
+      const aspect = (y1 - y0 + 1.15) / (x1 - x0 + 1.15);
+      const capSize = 12 * u;
+      // the teaching diagram takes every pixel the copy does not need
+      let dH = Math.min(avail - capSize * 2.8, 360 * u);
+      let dW = dH / aspect;
+      if (dW > textW) {
+        dW = textW;
+        dH = dW * aspect;
+      }
+      const dRect: Rect = { x: (pw - dW) / 2, y, w: dW, h: dH };
+      this.diagram(ctx, spec, dRect, dpr);
+      y += dH + 5 * u;
+      if (spec.captionKey) {
+        const capFont = `${capSize.toFixed(1)}px ${copyFont()}`;
+        const lines = this.wrap(ctx, czh(spec.captionKey), capFont, textW);
+        ctx.save();
+        ctx.font = capFont;
+        ctx.fillStyle = css(INK, 0.6);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        for (const line of lines) {
+          ctx.fillText(line, pw / 2, y);
+          y += capSize * 1.35;
+        }
+        ctx.restore();
+      }
+      y += 8 * u;
+    }
+    for (const key of page.bodyKeys) {
+      y += this.copy(ctx, czh(key), pad, y, bodySize, textW, { bullet: true });
+      y += 8 * u;
+    }
+
+    // pips + counter
+    const cy = ph - 30 * u;
+    const pipGap = 18 * u;
+    let pipX = pw / 2 - ((RULES_PAGES.length - 1) * pipGap) / 2;
+    for (let i = 0; i < RULES_PAGES.length; i++) {
+      ctx.beginPath();
+      ctx.arc(pipX, cy, (i === pageIdx ? 4.6 : 3) * u, 0, Math.PI * 2);
+      ctx.fillStyle = i === pageIdx ? css(GOLD_DEEP, 0.95) : css(INK, 0.35);
+      ctx.fill();
+      pipX += pipGap;
+    }
+    latinText(ctx, `${pageIdx + 1} / ${RULES_PAGES.length}`, pw / 2, cy - 22 * u, 13 * u, {
+      color: KIT.inkSoft,
+      align: 'center',
+    });
+  }
+
   private exitCross(
     ctx: CanvasRenderingContext2D,
     ex: number,
@@ -1022,6 +1320,7 @@ export class CodexRenderer {
     const col = hov ? css(CINNABAR, 0.95) : KIT.inkSoft;
     inkStroke(ctx, [[ex - 10 * u, ey - 10 * u], [ex + 10 * u, ey + 10 * u]], 3 * u, col, 450, 0.8);
     inkStroke(ctx, [[ex + 10 * u, ey - 10 * u], [ex - 10 * u, ey + 10 * u]], 3 * u, col, 451, 0.8);
-    env.addButton(id, { x: ex - 22 * u, y: ey - 22 * u, w: 44 * u, h: 44 * u });
+    const tr = Math.max(22 * u, (env.tapMin ?? 0) / 2);
+    env.addButton(id, { x: ex - tr, y: ey - tr, w: tr * 2, h: tr * 2 });
   }
 }
