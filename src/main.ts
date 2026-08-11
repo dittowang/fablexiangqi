@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import { clock } from './core/clock';
 import { visualRng } from './core/rng';
-import { BOARD, RENDER, UNIT_SCALE, type UnitSizeKey } from './core/config';
+import { BOARD, CAMERA, RENDER, UNIT_SCALE, type UnitSizeKey } from './core/config';
 import { hasHover, isCoarsePointer, isPortrait } from './core/device';
 import { bus } from './core/events';
 import { fxHooks, type MountContext } from './core/hooks';
@@ -147,12 +147,23 @@ let hoveredId: number | null = null;
 let checkPulsedSquare: number | null = null;
 let hintClearAt = -1;
 
+/**
+ * Selection lift, scaled to the framing. The authored 0.055 world units reads
+ * as ~4 screen px at the desktop distance; a phone's fitted camera sits more
+ * than twice as far back, where the same lift would be half the pixels and
+ * the "picked up" reading — the only pick-up feedback a touch device gets,
+ * since hover is dead there — would disappear.
+ */
+function selectLift(): number {
+  return 0.055 * Math.max(1, rig.fitDistance() / CAMERA.defaultDistance);
+}
+
 bus.on('select', ({ piece, legalTargets }) => {
   board.clearMarks();
   if (selectedId !== null) units.setLift(selectedId, null);
   selectedId = piece?.id ?? null;
   if (piece) {
-    units.setLift(piece.id, 0.055);
+    units.setLift(piece.id, selectLift());
     const caps = legalTargets.filter((s) => controller.pieceAt(sqX(s), sqY(s)));
     const moves = legalTargets.filter((s) => !controller.pieceAt(sqX(s), sqY(s)));
     if (moves.length) board.markSquares(moves, 'move');

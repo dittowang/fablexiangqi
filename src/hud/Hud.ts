@@ -943,6 +943,9 @@ export class Hud {
         const numW = latinWidth(c, String(i + 1), numSize) + 6;
         const ew = lw + numW + 12 * uu;
         const ex = x - ew;
+        // only whole entries: half a move number bleeding out of the parchment
+        // reads as a rendering fault, not as a scroll running off the edge
+        if (ex < 2) break;
         if (newest) {
           c.fillStyle = css(GAMBOGE, 0.14);
           c.fillRect(ex + 2, 0, ew - 4, inner.h);

@@ -623,9 +623,10 @@ export class CameraRig {
       lastX = e.clientX;
       lastY = e.clientY;
       lastT = e.timeStamp;
-      // ANY drag orbits — piece selection is a click (≤6px travel, handled
-      // in main's pointerup), so plain left-drag is free for the camera.
-      // Requiring right/shift-drag made the camera feel locked in playtest.
+      // ANY single-pointer drag orbits — piece selection is a click (under
+      // the slop main's pointerup applies: 6px for a mouse, 10px for a
+      // finger), so plain left-drag is free for the camera. Requiring
+      // right/shift-drag made the camera feel locked in playtest.
       const dAz = -dx * radPerPxX();
       const dPitch = dy * radPerPxY();
       this.orbit(dAz, dPitch);

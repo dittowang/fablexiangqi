@@ -102,6 +102,10 @@ const NO_SAFE = { top: 0, right: 0, bottom: 0, left: 0 };
  */
 export interface CodexLayout {
   portrait: boolean;
+  /** portrait, or a landscape too short for the vertical tab rail: the tabs
+   *  run as a horizontal strip, the copy keeps a readability floor and the
+   *  text panel scrolls */
+  compact: boolean;
   /** live 3D showcase window (the silk is punched out here) */
   win: Rect;
   /** piece text panel */
@@ -124,12 +128,42 @@ export function codexLayout(
   tapMin = 0,
   safe = NO_SAFE,
 ): CodexLayout {
+  const tapH = Math.max(42, tapMin);
+  if (!portrait && H < 560) {
+    // landscape handheld: seven two-character tabs stacked at finger size
+    // need ~520px of rail, which a 390px-high phone does not have. The rail
+    // becomes a top strip of single-character stamps and the columns keep
+    // their side-by-side reading.
+    const panelW = Math.min(360, Math.max(260, W * 0.42));
+    const tabY = safe.top + 6;
+    const bodyY = tabY + tapH + 8;
+    const asz = tapH;
+    const left = 12 + safe.left;
+    const right = 12 + safe.right;
+    const winH = Math.max(120, H - bodyY - asz - 14 - safe.bottom);
+    return {
+      portrait: false,
+      compact: true,
+      win: { x: left, y: bodyY, w: Math.max(160, W - panelW - left - right - 14), h: winH },
+      panel: {
+        x: W - panelW - right,
+        y: bodyY,
+        w: panelW,
+        h: Math.max(120, H - bodyY - 8 - safe.bottom),
+      },
+      tab: { h: tapH, x: left, y: tabY, gap: 0, vertical: false },
+      army: { size: asz, y: bodyY + winH + 6 },
+      exit: { x: W - right - 12, y: tabY + tapH / 2 },
+      titleY: tabY,
+    };
+  }
   if (!portrait) {
     const panelW = 392 * u;
     const railW = 128 * u;
     const tabH = Math.max(46 * u, tapMin);
     return {
       portrait: false,
+      compact: false,
       win: { x: railW + 34 * u, y: 84 * u, w: W - panelW - railW - 78 * u, h: H - 178 * u },
       panel: { x: W - panelW - 16 * u, y: 30 * u, w: panelW, h: H - 54 * u },
       tab: { h: tabH, x: (railW - tabH) / 2 + 14 * u, y: 0, gap: 0, vertical: true },
@@ -153,6 +187,7 @@ export function codexLayout(
   const panelBottom = H - safe.bottom - 10;
   return {
     portrait: true,
+    compact: true,
     win: { x: m, y: winY, w: W - m * 2, h: winH },
     panel: { x: m - 2, y: panelY, w: W - (m - 2) * 2, h: Math.max(120, panelBottom - panelY) },
     tab: { h: tabH, x: m, y: tabY, gap: 0, vertical: false },
@@ -657,12 +692,13 @@ export class CodexRenderer {
   ): void {
     const L = codexLayout(W, H, u, !!env.portrait, env.tapMin ?? 0, env.safe ?? NO_SAFE);
     const win = L.win;
-    const uu = L.portrait ? Math.max(1, u) : u;
+    const uu = L.compact ? Math.max(1, u) : u;
 
     // static chrome (cached): full-screen silk backing with the showcase
     // window punched out, window frame, title, rotate hint
     const lang = getLang();
-    const chrome = this.cached('chromeCache', `${lang}|${L.portrait ? 'p' : 'l'}|${W}x${H}|${env.dpr}`, W, H, env.dpr, (c) => {
+    const chromeKey = `${lang}|${L.portrait ? 'p' : L.compact ? 'c' : 'l'}|${W}x${H}|${env.dpr}`;
+    const chrome = this.cached('chromeCache', chromeKey, W, H, env.dpr, (c) => {
       silkPanel(
         c,
         { x: -6, y: -6, w: W + 12, h: H + 12 },
@@ -691,26 +727,30 @@ export class CodexRenderer {
       c.stroke();
       c.restore();
       // title above the window — zh: Kaiti 棋子图鉴; en: serif
-      const ts = L.portrait ? 22 * uu : 34 * u;
-      const titleX = L.portrait ? W / 2 - 14 * uu : win.x + win.w / 2;
-      const title = czh('codex.title');
-      if (lang === 'en') {
-        latinText(c, title, titleX, L.portrait ? L.titleY : 28 * u, L.portrait ? 20 * uu : 30 * u, {
-          color: css(GOLD_DEEP, 0.95),
-          weight: 600,
-          align: 'center',
-          tracking: L.portrait ? 1.2 : 2.2 * u,
-        });
-      } else {
-        kaiText(c, title, titleX, L.titleY, ts, css(GOLD_DEEP, 0.95), {
-          align: 'center',
-          jitterSeed: 311,
-          gap: ts * 0.12,
-        });
+      // the compact landscape strip spends its top band on the tabs — the
+      // title would collide, and the tab row already names the screen
+      if (!L.compact || L.portrait) {
+        const ts = L.portrait ? 22 * uu : 34 * u;
+        const titleX = L.portrait ? W / 2 - 14 * uu : win.x + win.w / 2;
+        const title = czh('codex.title');
+        if (lang === 'en') {
+          latinText(c, title, titleX, L.portrait ? L.titleY : 28 * u, L.portrait ? 20 * uu : 30 * u, {
+            color: css(GOLD_DEEP, 0.95),
+            weight: 600,
+            align: 'center',
+            tracking: L.portrait ? 1.2 : 2.2 * u,
+          });
+        } else {
+          kaiText(c, title, titleX, L.titleY, ts, css(GOLD_DEEP, 0.95), {
+            align: 'center',
+            jitterSeed: 311,
+            gap: ts * 0.12,
+          });
+        }
       }
       // rotate/zoom hint under the army stamps (landscape only — portrait
       // spends every pixel below the window on the piece text)
-      if (!L.portrait) {
+      if (!L.compact) {
         c.save();
         c.font = `${(13 * u).toFixed(1)}px ${copyFont()}`;
         c.fillStyle = css(INK, 0.55);
@@ -730,9 +770,10 @@ export class CodexRenderer {
     // horizontal strip of the shown army's single character in portrait (a
     // 390px row cannot carry seven two-character stamps at finger size)
     const tabH = L.tab.h;
-    if (L.portrait) {
+    if (L.compact) {
       const n = CODEX_TAB_ORDER.length;
-      const gapP = Math.max(4, (W - L.tab.x * 2 - n * tabH) / (n - 1));
+      const strip = L.portrait ? W - L.tab.x * 2 : L.win.w;
+      const gapP = Math.max(4, (strip - n * tabH) / (n - 1));
       let tx = L.tab.x;
       for (let i = 0; i < n; i++) {
         const t = CODEX_TAB_ORDER[i];
@@ -787,9 +828,9 @@ export class CodexRenderer {
 
     // army stamps under the window
     const asz = L.army.size;
-    const agap = L.portrait ? 26 : 22 * u;
+    const agap = L.compact ? 26 : 22 * u;
     let ax = win.x + win.w / 2 - asz - agap / 2;
-    const ay = L.portrait ? L.army.y : win.y + win.h + 12 * u;
+    const ay = L.compact ? L.army.y : win.y + win.h + 12 * u;
     for (const a of CODEX_ARMIES) {
       const id = a.side === RED ? 'codex-army-han' : 'codex-army-chu';
       const active = a.side === army;
@@ -828,13 +869,13 @@ export class CodexRenderer {
     // blits a window of it: the copy, two diagrams and the tip cannot fit a
     // phone's remaining height, so the panel scrolls under the finger.
     const pr = L.panel;
-    const overscroll = L.portrait ? 2.4 : 1;
-    // portrait caps the cache at 2× device pixels — a 3× tall panel canvas
+    const overscroll = L.compact ? 2.4 : 1;
+    // a handheld caps the cache at 2× device pixels — a 3× tall panel canvas
     // costs more memory than the sharpness is worth on a phone
-    const pdpr = L.portrait ? Math.min(env.dpr, 2) : env.dpr;
+    const pdpr = L.compact ? Math.min(env.dpr, 2) : env.dpr;
     const panel = this.cached(
       'panelCache',
-      `${lang}|${tab}|${army}|${L.portrait ? 'p' : 'l'}|${Math.round(pr.w)}x${Math.round(pr.h)}|${pdpr}`,
+      `${lang}|${tab}|${army}|${L.portrait ? 'p' : L.compact ? 'c' : 'l'}|${Math.round(pr.w)}x${Math.round(pr.h)}|${pdpr}`,
       pr.w,
       pr.h * overscroll,
       pdpr,
@@ -846,6 +887,7 @@ export class CodexRenderer {
           tab,
           army,
           env,
+          L,
         );
       },
     );
@@ -910,12 +952,14 @@ export class CodexRenderer {
     tab: PieceType,
     army: Side,
     env: CodexEnv,
+    L?: CodexLayout,
   ): number {
     // READABILITY FLOOR: `u` shrinks with the viewport, but body copy on a
     // phone must not shrink with it — 15u at u=0.62 is a 9px teaching
-    // sentence. Portrait pins the panel's own scale near 1 and scrolls
-    // instead of shrinking.
-    const u = env.portrait ? Math.max(u0, 0.95) : u0;
+    // sentence. A handheld pins the panel's own scale near 1 and scrolls
+    // instead of shrinking (portrait has the full width; the narrower
+    // landscape column takes a slightly smaller floor).
+    const u = L?.portrait ? Math.max(u0, 0.95) : L?.compact ? Math.max(u0, 0.86) : u0;
     const page = PIECE_PAGES[tab];
     silkPanel(ctx, r, { seed: 350 + tab, alpha: 0.94, weave: 0.7, rag: 3.4 });
     const pad = 26 * u;
@@ -1039,6 +1083,9 @@ export class CodexRenderer {
     const pi = Math.max(0, Math.min(RULES_PAGES.length - 1, pageIdx));
     const portrait = !!env.portrait;
     const safe = env.safe ?? NO_SAFE;
+    // a short landscape phone gets the same treatment as portrait: the page
+    // takes the whole viewport so the copy can keep a readable size
+    const compact = portrait || (!!env.tapMin && H < 560);
 
     // dim the stage (live — cheap flat fill)
     ctx.fillStyle = css(INK, 0.32);
@@ -1046,33 +1093,33 @@ export class CodexRenderer {
 
     // portrait takes nearly the whole screen: at 390px a centred 920u page
     // would leave the diagram and the bullets fighting over ~90px each
-    const pw = portrait
+    const pw = compact
       ? W - 16 - safe.left - safe.right
       : Math.min(920 * u, W - 70 * u);
-    const ph = portrait
+    const ph = compact
       ? H - 16 - safe.top - safe.bottom
       : Math.min(660 * u, H - 90 * u);
     const px = (W - pw) / 2;
-    const py = portrait ? safe.top + 8 : (H - ph) / 2 - 8 * u;
+    const py = compact ? safe.top + 8 : (H - ph) / 2 - 8 * u;
 
     // the whole page is static per (page, size) — cached; only the pager
     // arrows and the exit cross react to hover and stay live
     const pageCv = this.cached(
       'rulesCache',
-      `${getLang()}|${pi}|${portrait ? 'p' : 'l'}|${Math.round(pw)}x${Math.round(ph)}|${env.dpr}`,
+      `${getLang()}|${pi}|${portrait ? 'p' : compact ? 'c' : 'l'}|${Math.round(pw)}x${Math.round(ph)}|${env.dpr}`,
       pw,
       ph,
       env.dpr,
-      (c) => this.paintRulesPage(c, pw, ph, u, pi, env.dpr, portrait),
+      (c) => this.paintRulesPage(c, pw, ph, u, pi, env.dpr, portrait, compact),
     );
     if (pageCv) ctx.drawImage(pageCv, px, py, pw, ph);
 
-    const uu = portrait ? Math.max(1, u) : u;
-    const cy = py + ph - (portrait ? 40 * uu : 46 * u);
-    const asz = portrait ? Math.max(26, 28 * uu) : 30 * u;
+    const uu = compact ? Math.max(1, u) : u;
+    const cy = py + ph - (compact ? 40 * uu : 46 * u);
+    const asz = compact ? Math.max(26, 28 * uu) : 30 * u;
     // finger-sized hit boxes; the painted arrow keeps its drawn size
     const tr = Math.max(asz, (env.tapMin ?? 0) / 2);
-    const spread = portrait ? Math.min(pw / 2 - tr - 8, 118 * uu) : 130 * u;
+    const spread = compact ? Math.min(pw / 2 - tr - 8, 118 * uu) : 130 * u;
     if (pi > 0) {
       const id = 'rules-prev';
       inkArrow(ctx, px + pw / 2 - spread, cy, asz * (env.hover === id ? 1.14 : 1), -1, env.hover === id ? css(CINNABAR, 0.95) : KIT.ink, 430);
@@ -1095,10 +1142,11 @@ export class CodexRenderer {
     pageIdx: number,
     dpr: number,
     portrait = false,
+    compact = portrait,
   ): void {
     // same readability floor as the piece panel: rules copy is the one thing
     // a beginner must be able to read on a phone
-    const u = portrait ? Math.max(u0, 0.95) : u0;
+    const u = portrait ? Math.max(u0, 0.95) : compact ? Math.max(u0, 0.82) : u0;
     if (portrait) {
       this.paintRulesPagePortrait(ctx, pw, ph, u, pageIdx, dpr);
       return;
