@@ -38,9 +38,13 @@
  * - hard:   full iterative deepening to the time budget.
  * Opening book: hard consults it always, medium with probability 0.65,
  * easy 0.35 (seeded rng) — variety without top-line perfection.
- * Think pacing: with opts.pace, a search that finishes its depth cap early
- * sleeps out the remaining time budget so AI_TIME budgets are real think
- * times (worker 'search' requests enable this; analysis/tests do not).
+ * Think pacing: a search that finishes its depth cap early returns the
+ * leftover budget as `paceMs` — a PRESENTATION hint, never a sleep. searchMove
+ * itself always returns the instant it stops computing; the worker holds the
+ * 'done' message for `paceMs` on a timer (see engine/worker.ts) so an AI_TIME
+ * budget still reads as a real think time without any thread waiting on a
+ * clock. `paceMs` is 0 for book moves and proven mates (a human plays those
+ * instantly too) and analysis ignores it entirely.
  */
 import { Difficulty, Move, Side } from '../core/types';
 import { Rng } from '../core/rng';
@@ -455,9 +459,6 @@ export interface SearchOpts {
   /** deterministic node budget: abort once this many nodes are searched
    * (checked alongside the wall-clock deadline; test/gauntlet use) */
   maxNodes?: number;
-  /** sleep out any unused time budget so the wall-clock think time matches
-   * timeMs (worker game moves; skipped for book moves and proven mates) */
-  pace?: boolean;
   /** called after every completed iterative-deepening depth */
   onIteration?: (info: { depth: number; scoreCp: number; nodes: number; pv: Move[] }) => void;
 }
@@ -468,6 +469,15 @@ export interface SearchResult {
   depth: number;
   nodes: number;
   pv: Move[];
+  /**
+   * Unused think budget, ms — how much longer a *presenting* caller should
+   * hold this move so the reply reads as thought rather than reflex. Pure
+   * advice: searchMove never waits, it just reports the leftover of `timeMs`.
+   * 0 when the search used its whole budget, and 0 by policy for book moves
+   * and proven mates (a human answers those instantly). The worker honours it
+   * with a timer; analysis, hints, the bench and the test suites ignore it.
+   */
+  paceMs: number;
 }
 
 interface RootMove {
@@ -489,13 +499,23 @@ export function searchMove(
   const rng = new Rng(opts.seed);
   const difficulty = opts.difficulty;
   const startedAt = Date.now();
+  const deadline = startedAt + Math.max(1, opts.timeMs);
 
   // opening book: hard always consults; medium/easy roll a seeded chance so
   // their opening play has variety without top-line perfection
   if (opts.useBook !== false && rng.next() < BOOK_P[difficulty]) {
     const bookMove = probeBook(pos, rng);
     if (bookMove !== null) {
-      return { move: moveToObj(bookMove), scoreCp: 0, depth: 0, nodes: 0, pv: [moveToObj(bookMove)] };
+      // book replies are instant by design (paceMs 0): theory comes out of a
+      // human's hand without thought, and padding it would only stall play.
+      return {
+        move: moveToObj(bookMove),
+        scoreCp: 0,
+        depth: 0,
+        nodes: 0,
+        pv: [moveToObj(bookMove)],
+        paceMs: 0,
+      };
     }
   }
 
@@ -506,7 +526,7 @@ export function searchMove(
   const st: SearchState = {
     pos,
     nodes: 0,
-    deadline: startedAt + Math.max(1, opts.timeMs),
+    deadline,
     maxNodes: opts.maxNodes ?? Number.POSITIVE_INFINITY,
     aborted: false,
     useTT: opts.useTT !== false,
@@ -531,7 +551,7 @@ export function searchMove(
     if (ok) rootMoves.push({ move: m, score: -INF });
   }
   if (rootMoves.length === 0) {
-    return { move: null, scoreCp: -MATE, depth: 0, nodes: 0, pv: [] };
+    return { move: null, scoreCp: -MATE, depth: 0, nodes: 0, pv: [], paceMs: 0 };
   }
 
   st.path[0] = pos.hash;
@@ -648,11 +668,11 @@ export function searchMove(
     }
   }
 
-  // think pacing: sleep out the unused budget so the wall-clock think time
-  // matches timeMs (skipped when a mate was proven — humans move fast then)
-  if (opts.pace && chosen.score < MATE_NEAR && chosen.score > -MATE_NEAR) {
-    sleepUntil(st.deadline);
-  }
+  // think pacing (advice only — nothing waits here): report the unused slice
+  // of the budget so a presenting caller can hold the move until the intended
+  // think time has passed. A proven mate paces to 0: humans move fast then.
+  const provenMate = chosen.score >= MATE_NEAR || chosen.score <= -MATE_NEAR;
+  const paceMs = provenMate ? 0 : Math.max(0, deadline - Date.now());
 
   const pv =
     chosen === rootMoves[0] ? bestPv.map(moveToObj) : [moveToObj(chosen.move)];
@@ -662,26 +682,8 @@ export function searchMove(
     depth: completedDepth,
     nodes: st.nodes,
     pv,
+    paceMs,
   };
-}
-
-/**
- * Synchronous sleep until `deadline` (ms epoch). Uses Atomics.wait when the
- * runtime allows blocking (worker threads, node) and falls back to a spin
- * loop otherwise. Engine-side Date.now is allowed for time budgets.
- */
-function sleepUntil(deadline: number): void {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) return;
-  try {
-    const sab = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.wait(sab, 0, 0, remaining);
-  } catch {
-    // main thread / no SAB: bounded spin
-    while (Date.now() < deadline) {
-      /* spin */
-    }
-  }
 }
 
 function collectChildPv(st: SearchState): MoveInt[] {

@@ -2,18 +2,48 @@
 <html lang="zh-Hans">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- viewport-fit=cover: the canvas paints edge to edge under the notch and
+       the home indicator; the HUD keeps its controls clear of them by reading
+       the env(safe-area-inset-*) probe below (hud/safeArea.ts). -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>楚汉争霸 — FableXiangqi</title>
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #17130e; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #17130e;
+      /* no rubber-band / pull-to-refresh stealing a board drag */
+      overscroll-behavior: none;
+    }
     #app { position: fixed; inset: 0; }
-    #app canvas { display: block; }
     #hud { position: fixed; inset: 0; pointer-events: none; }
+    /* TOUCH LAW: the board is a direct-manipulation surface. The browser must
+       not claim any gesture on it — no scroll/pinch-zoom hand-off mid-orbit
+       (touch-action), no text selection or iOS selection callout on a long
+       press, no grey tap flash. Both canvases are covered: the WebGL canvas
+       lives inside #app, the HUD canvas is #hud. */
+    #app canvas, #hud {
+      display: block;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* safe-area probe: env() is only reachable from CSS, so the HUD reads the
+       insets back off this element's computed padding. Zero-sized, hidden,
+       never painted. */
+    #safe-area-probe {
+      position: fixed; top: 0; left: 0; width: 0; height: 0;
+      visibility: hidden; pointer-events: none;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right)
+               env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
   </style>
 </head>
 <body>
   <div id="app"></div>
   <canvas id="hud"></canvas>
+  <div id="safe-area-probe"></div>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

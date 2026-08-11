@@ -15,6 +15,7 @@ import {
 } from '../engine';
 import { buildLabel } from '../hud/notation';
 import { AI_TIME, PHASE } from '../core/config';
+import { isHandheld } from '../core/device';
 import { bus } from '../core/events';
 import { parseFen, START_FEN } from '../core/notation';
 import { Rng } from '../core/rng';
@@ -367,6 +368,12 @@ export class GameController {
       timeMs: AI_TIME[this.difficulty],
       difficulty: this.difficulty,
       seed: (this.aiSeedRng.next() * 0x7fffffff) | 0,
+      // a phone clamps the think budget (engine/worker HANDHELD_MAX_THINK_MS):
+      // 2.6 s of flat-out alpha-beta is heat and battery on a handheld, and a
+      // player holding a phone reads a long wait as a hang, not as depth.
+      // Evaluated per request, never latched — a tablet may rotate or a
+      // window may be resized between moves.
+      handheld: isHandheld(),
     };
     const worker = this.ensureWorker();
     const done = await new Promise<WorkerResponse & { kind: 'done' }>((resolve) => {

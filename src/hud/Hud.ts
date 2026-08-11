@@ -73,16 +73,20 @@ import {
   inkStroke,
   kaiText,
   kaiTextV,
+  kaiWidth,
   latinText,
+  latinWidth,
   sealStamp,
   sealStampWidth,
   silkPanel,
   type Rect,
 } from './paintKit';
-import { CodexRenderer, type CodexEnv } from './codex';
+import { CodexRenderer, codexLayout, type CodexEnv } from './codex';
 import { RULES_PAGES, czhArt } from './codexContent';
 import { wxfLabelOfRecord } from './wxf';
 import { PieceType } from '../core/types';
+import { hasHover, isCoarsePointer, isPortrait } from '../core/device';
+import { TAP_MIN, safeInsets, type Insets } from './safeArea';
 
 export type HudAction =
   | 'takeback'
@@ -147,6 +151,38 @@ interface HudStateSnapshot {
 }
 
 const DIFF_CHAR: Record<Difficulty, string> = { easy: '初', medium: '中', hard: '高' };
+
+/** the play-chrome bands the board must stay clear of, CSS px per edge */
+export interface BoardReserve {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+const NO_RESERVE: BoardReserve = { top: 0, right: 0, bottom: 0, left: 0 };
+
+/** one seal button in a flowed row */
+interface SealDef {
+  id: HudAction;
+  label: string;
+  latin: boolean;
+}
+
+/** resolved play-chrome band geometry (see Hud.bands) */
+interface Bands {
+  mode: 'rail' | 'portrait' | 'compact';
+  u: number;
+  topBar: Rect;
+  record: Rect;
+  buttonsY: number;
+  buttonsH: number;
+  sealH: number;
+  rowX: number;
+  rowW: number;
+  gap: number;
+  reserve: BoardReserve;
+}
 
 export class Hud {
   private readonly canvas: HTMLCanvasElement;
@@ -306,6 +342,146 @@ export class Hud {
     );
   }
 
+  // -- layout --------------------------------------------------------------
+  //
+  // Two layouts, chosen per frame (never latched — a phone rotates mid-game):
+  //
+  //  LANDSCAPE/DESKTOP  the historical three-column chrome; its rails sit on
+  //                     the board's empty corners on purpose, so it reserves
+  //                     nothing from the camera framing.
+  //  PORTRAIT           bands: a top plaque (difficulty · turn · eval strip),
+  //                     a bottom move ticker and a flowed seal-button row.
+  //                     Both bands are opaque, so both are reserved and the
+  //                     camera fits the board into what is left.
+  //
+  // `u` is the paint scale. Touch targets are NOT scaled by it: on a coarse
+  // pointer every interactive stamp is floored at TAP_MIN CSS px.
+
+  private portrait = false;
+  private safe: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  private tapMin = 0;
+
+  private syncLayout(): void {
+    this.portrait = isPortrait();
+    this.safe = safeInsets();
+    this.tapMin = isCoarsePointer() ? TAP_MIN : 0;
+  }
+
+  /**
+   * Where the play-chrome controls live.
+   *  rail     — the historical left column (desktop): the whole stack fits
+   *             under the top panel, so nothing moves.
+   *  compact  — landscape handheld: touch-sized stamps are far too tall to
+   *             stack in a 390px-high rail, so they flow into a bottom row
+   *             while the difficulty/turn panel and eval strip keep the rail.
+   *  portrait — the stacked bands.
+   */
+  private layoutMode(W: number, H: number, u: number): 'rail' | 'portrait' | 'compact' {
+    if (this.portrait) return 'portrait';
+    const gap = 12 * u;
+    const en = getLang() === 'en';
+    const bh = this.tap(en ? 38 * u : 44 * u);
+    const stackH = bh * 6 + this.tap(30 * u) + gap * 6;
+    // the rail below the difficulty/turn panel (14u top margin + 208u panel)
+    const railTop = 222 * u;
+    return stackH > H - railTop - 24 * u ? 'compact' : 'rail';
+  }
+
+  /** floor an interactive stamp's height at a comfortable finger target */
+  private tap(h: number): number {
+    return Math.max(h, this.tapMin);
+  }
+
+  private unit(W: number, H: number): number {
+    return this.portrait
+      ? Math.max(0.62, Math.min(W / 760, H / 1500))
+      : Math.max(0.62, Math.min(W / 1500, H / 940));
+  }
+
+  /** seal-button height for the portrait control row */
+  private portraitSealH(u: number): number {
+    return this.tap(Math.round(42 * u));
+  }
+
+  /**
+   * Pack seal labels into centred rows no wider than `maxW`. EN labels
+   * measure much wider than the zh two-character stamps, so the row count is
+   * derived, never assumed.
+   */
+  private flowSeals(
+    defs: SealDef[],
+    maxW: number,
+    h: number,
+    gap: number,
+  ): { def: SealDef; w: number }[][] {
+    const rows: { def: SealDef; w: number }[][] = [];
+    let row: { def: SealDef; w: number }[] = [];
+    let used = 0;
+    for (const def of defs) {
+      const w = sealStampWidth(this.ctx, def.label, h, { latin: def.latin });
+      const need = row.length ? used + gap + w : w;
+      if (row.length && need > maxW) {
+        rows.push(row);
+        row = [];
+        used = 0;
+      }
+      row.push({ def, w });
+      used = row.length === 1 ? w : used + gap + w;
+    }
+    if (row.length) rows.push(row);
+    return rows;
+  }
+
+  /** band geometry for the touch layouts — shared by the painter and by
+   *  boardReserve(), so the camera can never disagree with the paint */
+  private bands(W: number, H: number): Bands {
+    const u = this.unit(W, H);
+    const mode = this.layoutMode(W, H, u);
+    const uu = Math.max(1, u);
+    const rowX = 10 + this.safe.left;
+    const rowW = Math.max(120, W - 20 - this.safe.left - this.safe.right);
+    const sealH = this.tap(Math.round(42 * u));
+    const gap = Math.round(8 * uu);
+    const rows =
+      mode === 'rail' ? [] : this.flowSeals(this.playSealDefs(), rowW, sealH, gap);
+    const buttonsH = rows.length ? rows.length * sealH + (rows.length - 1) * gap : 0;
+    const buttonsY = H - this.safe.bottom - 10 - buttonsH;
+    const topBar: Rect = {
+      x: rowX,
+      y: this.safe.top + 8,
+      w: rowW,
+      h: Math.round(34 * uu + 16 * u + 30),
+    };
+    const recordH = Math.round(56 * uu);
+    const record: Rect = { x: rowX, y: buttonsY - 10 - recordH, w: rowW, h: recordH };
+    const reserve: BoardReserve =
+      mode === 'portrait'
+        ? {
+            top: Math.round(topBar.y + topBar.h + 8),
+            bottom: Math.round(H - record.y + 8),
+            left: 0,
+            right: 0,
+          }
+        : mode === 'compact'
+          ? { top: 0, bottom: Math.round(H - buttonsY + 8), left: 0, right: 0 }
+          : { ...NO_RESERVE };
+    return { mode, u, topBar, record, buttonsY, buttonsH, sealH, rowX, rowW, gap, reserve };
+  }
+
+  /**
+   * The edges the play chrome paints over, in CSS px. Integration feeds this
+   * to the camera rig so the fitted framing keeps the whole board clear of
+   * the HUD. Always the PLAY reserve — opening the menu or the codex must
+   * not re-frame the board underneath.
+   */
+  boardReserve(): BoardReserve {
+    this.syncLayout();
+    const W = this.canvas.width / this.dpr;
+    const H = this.canvas.height / this.dpr;
+    if (W < 2 || H < 2) return { ...NO_RESERVE };
+    return this.bands(W, H).reserve;
+  }
+
   // -- public control ------------------------------------------------------
 
   setVisible(onOff: boolean): void {
@@ -364,10 +540,12 @@ export class Hud {
 
   setCodexTab(tab: PieceType): void {
     this.state.codexTab = tab;
+    this.resetCodexScroll();
   }
 
   setCodexArmy(side: Side): void {
     this.state.codexArmy = side;
+    this.resetCodexScroll();
   }
 
   rulesStep(dir: -1 | 1): void {
@@ -415,11 +593,20 @@ export class Hud {
   }
 
   pointerMove(x: number, y: number): void {
-    this.hover = this.hitTest(x, y);
+    // no hovering pointer → no hover state: on touch, pointermove only fires
+    // during a drag, so a hover would latch onto whatever the finger last
+    // crossed and stay lit forever
+    this.hover = hasHover() ? this.hitTest(x, y) : null;
   }
 
   pointerDown(x: number, y: number): void {
     this.pressed = this.hitTest(x, y);
+  }
+
+  /** the gesture was taken away (second finger, pointercancel, capture loss) */
+  pointerCancel(): void {
+    this.pressed = null;
+    this.hover = null;
   }
 
   /** returns the activated action, if press and release landed on it */
@@ -453,7 +640,8 @@ export class Hud {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     this.buttons = [];
-    const u = Math.max(0.62, Math.min(W / 1500, H / 940));
+    this.syncLayout();
+    const u = this.unit(W, H);
     const s = this.state;
 
     switch (s.screen) {
@@ -486,23 +674,383 @@ export class Hud {
       pressed: this.pressed,
       dpr: this.dpr,
       addButton: (id, r) => this.buttons.push({ id: id as HudAction, r }),
+      portrait: this.portrait,
+      tapMin: this.tapMin,
+      safe: this.safe,
+      panelScroll: this.panelScroll,
+      setPanelScrollMax: (m) => {
+        this.panelScrollMax = m;
+        if (this.panelScroll > m) this.panelScroll = m;
+      },
     };
+  }
+
+  // -- codex text panel scrolling (portrait) --------------------------------
+
+  private panelScroll = 0;
+  private panelScrollMax = 0;
+
+  /** the codex piece-text panel rect, for routing scroll drags */
+  codexPanelRect(): Rect {
+    const W = this.canvas.width / this.dpr;
+    const H = this.canvas.height / this.dpr;
+    return this.codex.panelRect(W, H, this.unit(W, H), this.codexEnv());
+  }
+
+  /** the live 3D showcase window — integration frames the unit into it */
+  showcaseWindow(): Rect {
+    const W = this.canvas.width / this.dpr;
+    const H = this.canvas.height / this.dpr;
+    this.syncLayout();
+    return codexLayout(W, H, this.unit(W, H), this.portrait, this.tapMin, this.safe).win;
+  }
+
+  /** drag the codex text panel (portrait); returns true if it moved */
+  scrollCodexPanel(dy: number): boolean {
+    if (!this.portrait || this.panelScrollMax <= 0) return false;
+    const next = Math.max(0, Math.min(this.panelScrollMax, this.panelScroll - dy));
+    const moved = next !== this.panelScroll;
+    this.panelScroll = next;
+    return moved;
+  }
+
+  /** the codex opened on a different piece: start the panel at the top */
+  resetCodexScroll(): void {
+    this.panelScroll = 0;
+  }
+
+  /** harness probe: portrait codex panel scroll position + extent */
+  codexScroll(): { scroll: number; max: number } {
+    return { scroll: this.panelScroll, max: this.panelScrollMax };
   }
 
   // -- play chrome ---------------------------------------------------------
 
   private renderPlayChrome(W: number, H: number, u: number, withButtons: boolean): void {
-    this.renderLeftPanel(W, H, u);
-    this.renderEvalBar(W, H, u);
-    this.renderMoveScroll(W, H, u);
-    if (withButtons) this.renderButtons(W, H, u);
-    if (withButtons) this.renderCheckAnnounce(W, H, u);
-    if (this.state.intro && withButtons) this.renderSkipHint(W, H, u);
+    const b = this.bands(W, H);
+    if (b.mode === 'portrait') {
+      this.renderTopBarPortrait(b.topBar, u);
+      // the review strip owns the bottom band while reviewing
+      if (this.state.screen !== 'review') this.renderMoveStripPortrait(b.record, u);
+    } else {
+      this.renderLeftPanel(W, H, u);
+      // compact keeps the eval strip in the rail but stops it above the row
+      this.renderEvalBar(W, H, u, b.mode === 'compact' ? b.buttonsY - 30 * u : H);
+      this.renderMoveScroll(W, H, u, b.mode === 'compact' ? b.buttonsY : H);
+    }
+    if (withButtons) {
+      if (b.mode === 'rail') this.renderButtons(W, H, u);
+      else this.renderSealRow(b);
+    }
+    const topY = b.mode === 'portrait' ? b.topBar.y + b.topBar.h + 14 * u : 96 * u;
+    if (withButtons) this.renderCheckAnnounce(W, H, u, topY);
+    if (this.state.intro && withButtons) {
+      this.renderSkipHint(W, H, u, b.mode === 'portrait' ? topY : 16 * u);
+    }
+  }
+
+  /**
+   * Portrait top plaque: difficulty seal at the left, turn stamps at the
+   * right, the thinking brush between them, and the evaluation as a thin
+   * horizontal ink strip along the bottom — 楚 bleeding from the left, 漢
+   * from the right, reading the same direction as the river inscription on
+   * the board below it.
+   */
+  private renderTopBarPortrait(r: Rect, u: number): void {
+    const ctx = this.ctx;
+    const s = this.state;
+    const en = getLang() === 'en';
+    silkPanel(ctx, r, { seed: 21, alpha: 0.82, weave: 0.6 });
+    const pad = 10 * Math.max(1, u);
+    const ss = 34 * Math.max(1, u);
+    const rowY = r.y + 8;
+
+    // difficulty
+    sealStamp(ctx, DIFF_CHAR[s.difficulty], r.x + pad, rowY, ss, { seed: 41, alpha: 0.96 });
+    if (en) {
+      const diffKey =
+        s.difficulty === 'easy' ? 'menu.easy' : s.difficulty === 'hard' ? 'menu.hard' : 'menu.medium';
+      latinText(ctx, t(diffKey).toUpperCase(), r.x + pad + ss + 6, rowY + ss / 2, 9.5 * Math.max(1, u), {
+        color: css(INK, 0.66),
+        weight: 600,
+        baseline: 'middle',
+        tracking: 1.2,
+      });
+    }
+
+    // turn stamps, right-aligned
+    const pulse = 0.5 + 0.5 * Math.sin(this.t * 3.4);
+    const checkPulse = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(this.t * 7));
+    const glowFor = (side: Side): { glow: number; color?: string } => {
+      if (s.checkSide === side) return { glow: checkPulse, color: css(CHECK_PULSE, 0.9) };
+      if (s.sideToMove === side) return { glow: 0.55 + 0.35 * pulse };
+      return { glow: 0 };
+    };
+    const bx = r.x + r.w - pad - ss * 2 - 8;
+    const gr = glowFor(RED);
+    sealStamp(ctx, '漢', bx, rowY, ss, {
+      seed: 42,
+      glow: gr.glow,
+      glowColor: gr.color,
+      alpha: s.sideToMove === RED ? 1 : 0.72,
+    });
+    const gb = glowFor(BLACK);
+    sealStamp(ctx, '楚', bx + ss + 8, rowY, ss, {
+      seed: 43,
+      mode: 'yang',
+      charColor: css(INK, s.sideToMove === BLACK ? 0.98 : 0.85),
+      glow: gb.glow,
+      glowColor: gb.color ?? css(GOLD, 0.75),
+      alpha: s.sideToMove === BLACK ? 1 : 0.78,
+    });
+
+    // thinking brush / hint flash, centred between the two groups
+    const cx = r.x + r.w / 2;
+    const cy = rowY + ss / 2;
+    if (s.thinking) {
+      const rr = 11 * Math.max(1, u);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const phase = (this.t * 1.4 - i / 8) % 1;
+        const al = 0.12 + 0.55 * (phase < 0 ? phase + 1 : phase);
+        ctx.fillStyle = css(INK, al);
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, 2.2 + 0.8 * al, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (s.hintFlash > 0) {
+      const al = Math.min(1, s.hintFlash);
+      sealStamp(ctx, '示', cx - ss * 0.4, cy - ss * 0.4, ss * 0.8, {
+        seed: 44,
+        mode: 'yang',
+        alpha: al,
+        glow: al * 0.8,
+      });
+    }
+
+    // evaluation strip
+    const gs = 13 * Math.max(1, u);
+    const ex = r.x + pad + gs + 4;
+    const ew = r.w - (pad + gs + 4) * 2;
+    const eh = 13 * Math.max(1, u);
+    const ey = r.y + r.h - eh - 9;
+    const score = Math.max(-420, Math.min(420, this.evalShown));
+    const tEdge = 0.5 - score / 840; // 0 = all silk (red crushing), 1 = all ink
+    const edgeX = ex + ew * tEdge;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(ex, ey, ew, eh);
+    ctx.clip();
+    const washG = ctx.createLinearGradient(ex + ew, 0, ex, 0);
+    washG.addColorStop(0, css(CINNABAR, 0.42));
+    washG.addColorStop(1, css(SILK, 0.25));
+    ctx.fillStyle = washG;
+    ctx.fillRect(ex, ey, ew, eh);
+    for (let l = 0; l < 3; l++) {
+      const spread = (l / 2) * 7;
+      ctx.fillStyle = css(INK, l === 0 ? 0.88 : 0.24 - l * 0.05);
+      ctx.beginPath();
+      ctx.moveTo(ex - 2, ey - 2);
+      ctx.lineTo(ex - 2, ey + eh + 2);
+      const seg = 6;
+      for (let i = seg; i >= 0; i--) {
+        const yy = ey + (i / seg) * eh;
+        const n =
+          Math.sin(i * 2.1 + this.t * 0.7 + l * 1.7) * 2.2 + Math.sin(i * 4.7 - this.t * 0.45 + l) * 1.4;
+        ctx.lineTo(edgeX + spread + n, yy);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    inkStroke(
+      ctx,
+      [
+        [ex + ew / 2, ey - 3],
+        [ex + ew / 2, ey + eh + 3],
+      ],
+      1.4,
+      css(GOLD_DEEP, 0.8),
+      77,
+      0.5,
+    );
+    kaiText(ctx, '楚', r.x + pad, ey + (eh - gs) / 2, gs, KIT.inkSoft, { jitterSeed: 5 });
+    kaiText(ctx, '漢', r.x + r.w - pad - gs, ey + (eh - gs) / 2, gs, css(CINNABAR, 0.9), {
+      jitterSeed: 5,
+    });
+  }
+
+  /**
+   * Portrait move record: a horizontal ticker, newest entry hard against the
+   * right edge and older ones running left off the parchment. The full
+   * vertical 棋谱 scroll cannot survive a 390px width — this keeps the last
+   * exchanges (with their check dots and analysis stamps) in view, and the
+   * complete record stays in the review strip.
+   */
+  private renderMoveStripPortrait(r: Rect, u: number): void {
+    const ctx = this.ctx;
+    const s = this.state;
+    const en = getLang() === 'en';
+    silkPanel(ctx, r, { seed: 51, alpha: 1, weave: 0, border: false });
+    silkPanel(ctx, r, { seed: 51, alpha: 0.9, weave: 0.7 });
+    const uu = Math.max(1, u);
+    const title = en ? t('record.title').toUpperCase() : '棋局';
+    const titleSize = 11 * uu;
+    if (en) {
+      latinText(ctx, title, r.x + 10 * uu, r.y + 6 * uu, titleSize, {
+        color: css(GOLD_DEEP, 0.9),
+        weight: 600,
+        tracking: 1.6,
+      });
+    } else {
+      kaiText(ctx, title, r.x + 10 * uu, r.y + 5 * uu, titleSize, css(GOLD_DEEP, 0.9), {
+        jitterSeed: 8,
+        gap: 1.5,
+      });
+    }
+    const inner: Rect = {
+      x: r.x + 10 * uu,
+      y: r.y + 20 * uu,
+      w: r.w - 20 * uu,
+      h: r.h - 26 * uu,
+    };
+    if (!s.moves.length) return;
+    const nq = s.moves.reduce((a, m) => a + (m.quality ? 1 : 0), 0);
+    const key = `strip|${getLang()}|${s.moves.length}|${nq}|${Math.round(inner.w)}x${Math.round(inner.h)}|${uu.toFixed(2)}`;
+    const dpr = this.dpr;
+    if (!this.scrollCache || this.scrollCache.key !== key) {
+      const cv = this.scrollCache?.canvas ?? document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(inner.w * dpr));
+      cv.height = Math.max(1, Math.round(inner.h * dpr));
+      const c = cv.getContext('2d');
+      if (!c) return;
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.clearRect(0, 0, inner.w, inner.h);
+      const size = 15 * uu;
+      const numSize = 9.5 * uu;
+      const my = inner.h / 2;
+      let x = inner.w; // fill right→left, newest first
+      for (let i = s.moves.length - 1; i >= 0 && x > -40; i--) {
+        const rec = s.moves[i];
+        const newest = i === s.moves.length - 1;
+        const label = en ? wxfLabelOfRecord(rec) : rec.label;
+        const color =
+          rec.side === RED ? css(CINNABAR, newest ? 1 : 0.85) : css(INK, newest ? 0.95 : 0.78);
+        // measure, then place the entry so its right edge lands at x
+        const lw = en
+          ? latinWidth(c, label, size, newest ? 600 : 400)
+          : kaiWidth(c, label, size, newest ? 600 : 400, 1.4);
+        const numW = latinWidth(c, String(i + 1), numSize) + 6;
+        const ew = lw + numW + 12 * uu;
+        const ex = x - ew;
+        // only whole entries: half a move number bleeding out of the parchment
+        // reads as a rendering fault, not as a scroll running off the edge
+        if (ex < 2) break;
+        if (newest) {
+          c.fillStyle = css(GAMBOGE, 0.14);
+          c.fillRect(ex + 2, 0, ew - 4, inner.h);
+        }
+        latinText(c, String(i + 1), ex + 4, my, numSize, {
+          color: css(GOLD_DEEP, 0.85),
+          baseline: 'middle',
+        });
+        if (en) {
+          latinText(c, label, ex + numW, my, size, {
+            color,
+            weight: newest ? 600 : 400,
+            baseline: 'middle',
+          });
+        } else {
+          kaiText(c, label, ex + numW, my - size / 2, size, color, {
+            jitterSeed: 60 + i * 7,
+            gap: 1.4,
+            weight: newest ? 600 : 400,
+          });
+        }
+        if (rec.check) {
+          c.fillStyle = css(CHECK_PULSE, 0.9);
+          c.beginPath();
+          c.arc(ex + numW + lw + 4 * uu, my - size * 0.44, 2.4 * uu, 0, Math.PI * 2);
+          c.fill();
+        }
+        const ann = this.annotationOf(rec);
+        if (ann) {
+          kaiText(c, ann.ch, ex + numW + lw + 1.5 * uu, my + size * 0.06, 10 * uu, ann.color, {
+            jitterSeed: 210 + i,
+            weight: 700,
+          });
+        }
+        if (newest) {
+          inkStroke(
+            c,
+            [
+              [ex + numW, my + size * 0.62],
+              [ex + numW + lw, my + size * 0.62],
+            ],
+            1.5 * uu,
+            css(GOLD, 0.9),
+            90 + i,
+            0.6,
+          );
+        }
+        x = ex - 6 * uu;
+      }
+      // parchment fade at the old end
+      const fade = 22 * uu;
+      const g = c.createLinearGradient(0, 0, fade, 0);
+      g.addColorStop(0, 'rgba(0,0,0,1)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      c.globalCompositeOperation = 'destination-out';
+      c.fillStyle = g;
+      c.fillRect(0, 0, fade, inner.h);
+      c.globalCompositeOperation = 'source-over';
+      this.scrollCache = { canvas: cv, key };
+    }
+    ctx.drawImage(this.scrollCache.canvas, inner.x, inner.y, inner.w, inner.h);
+  }
+
+  /** the flowed seal row (portrait + landscape handheld), bottom-docked */
+  private renderSealRow(b: Bands): void {
+    const gap = b.gap;
+    const rows = this.flowSeals(this.playSealDefs(), b.rowW, b.sealH, gap);
+    let y = b.buttonsY;
+    let seed = 70;
+    for (const row of rows) {
+      const total = row.reduce((a, e) => a + e.w, 0) + (row.length - 1) * gap;
+      let x = b.rowX + (b.rowW - total) / 2;
+      for (const { def, w } of row) {
+        const r = sealStamp(this.ctx, def.label, x, y, b.sealH, {
+          seed: seed++,
+          mode: def.id === 'lang-toggle' ? 'yang' : 'yin',
+          latin: def.latin,
+          lift: this.hover === def.id && this.pressed !== def.id,
+          pressed: this.pressed === def.id,
+          glow: this.hover === def.id || this.pressed === def.id ? 0.8 : 0,
+          alpha: 0.94,
+        });
+        if (def.id === 'sound' && !this.state.soundOn) {
+          inkStroke(
+            this.ctx,
+            [
+              [r.x + 7, r.y + r.h - 7],
+              [r.x + r.w - 7, r.y + 7],
+            ],
+            3.2,
+            css(INK, 0.85),
+            99,
+            1.2,
+          );
+        }
+        this.buttons.push({ id: def.id, r: { x: r.x, y: r.y - 3, w: r.w, h: r.h + 6 } });
+        x += w + gap;
+      }
+      y += b.sealH + gap;
+    }
   }
 
   /** 将 stamp card on a fresh check — brief, near the top so a casual
    *  player cannot miss entering check; fades after ~1s. */
-  private renderCheckAnnounce(W: number, H: number, u: number): void {
+  private renderCheckAnnounce(W: number, H: number, u: number, topY: number): void {
     const k = this.checkAnnounce;
     if (k <= 0 || this.state.result) return;
     const total = 1.6;
@@ -510,17 +1058,17 @@ export class Hud {
     const aOut = Math.min(1, k / 0.45); // ~0.45s fade at the tail
     const a = Math.min(aIn, aOut);
     const settle = 1 + 0.08 * Math.max(0, 1 - (total - k) / 0.18); // press-in
-    const sz = 92 * u * settle;
+    const sz = Math.min(92 * u, W * 0.22) * settle;
     this.ctx.save();
     this.ctx.globalAlpha = a;
-    sealStamp(this.ctx, '將', (W - sz) / 2, 96 * u, sz, {
+    sealStamp(this.ctx, '將', (W - sz) / 2, topY, sz, {
       seed: 210,
       glow: 0.55 * a,
       alpha: 0.97,
     });
     if (getLang() === 'en') {
       // the 將 seal stays as the stamp art; the word lands beneath it
-      latinText(this.ctx, t('state.check'), W / 2, 96 * u + sz + 14 * u, 22 * u, {
+      latinText(this.ctx, t('state.check'), W / 2, topY + sz + 14 * u, 22 * u, {
         color: css(CHECK_PULSE, 0.95),
         weight: 600,
         align: 'center',
@@ -534,8 +1082,8 @@ export class Hud {
   private renderLeftPanel(W: number, H: number, u: number): void {
     const ctx = this.ctx;
     const s = this.state;
-    const px = 14 * u;
-    const py = 14 * u;
+    const px = 14 * u + this.safe.left;
+    const py = 14 * u + this.safe.top;
     const pw = 128 * u;
     const ph = 208 * u;
     silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 21, alpha: 0.78, weave: 0.6 });
@@ -643,12 +1191,14 @@ export class Hud {
     }
   }
 
-  private renderEvalBar(W: number, H: number, u: number): void {
+  /** `bottomLimit` is the lowest y the strip (with its 漢 foot glyph) may
+   *  reach — the landscape-handheld seal row docks under it */
+  private renderEvalBar(W: number, H: number, u: number, bottomLimit: number): void {
     const ctx = this.ctx;
     const bx = 32 * u;
     const by = 248 * u;
     const bw = 26 * u;
-    const bh = Math.min(H - by - 120 * u, 340 * u);
+    const bh = Math.min(H - by - 120 * u, 340 * u, bottomLimit - by - 26 * u);
     if (bh < 120 * u) return;
 
     // silk strip
@@ -731,13 +1281,13 @@ export class Hud {
 
   // -- move scroll ---------------------------------------------------------
 
-  private renderMoveScroll(W: number, H: number, u: number): void {
+  private renderMoveScroll(W: number, H: number, u: number, bottomLimit: number): void {
     const ctx = this.ctx;
     const s = this.state;
     const pw = 168 * u;
-    const px = W - pw - 12 * u;
-    const py = 64 * u;
-    const ph = H - py - 130 * u;
+    const px = W - pw - 12 * u - this.safe.right;
+    const py = 64 * u + this.safe.top;
+    const ph = Math.min(H - py - 130 * u, bottomLimit - py - 10);
     if (ph < 160 * u) return;
     // double-stamped parchment ground: the 3D scene (chariot wheels,
     // trebuchet frames) must not ghost through the move text. Same seed →
@@ -948,6 +1498,21 @@ export class Hud {
 
   // -- buttons -------------------------------------------------------------
 
+  /** the play-chrome control set, shared by both layouts */
+  private playSealDefs(): SealDef[] {
+    const en = getLang() === 'en';
+    return [
+      { id: 'takeback', label: en ? t('btn.takeback') : '悔棋', latin: en },
+      { id: 'hint', label: en ? t('btn.hint') : '提示', latin: en },
+      { id: 'review', label: en ? t('btn.review') : '复盘', latin: en },
+      { id: 'codex-open-play', label: en ? t('btn.codex') : czhArt('codex.button'), latin: en },
+      { id: 'newgame', label: en ? t('btn.newgame') : '新局', latin: en },
+      { id: 'sound', label: en ? t('btn.sound') : '音', latin: en },
+      // language seal: latin 'EN' on the zh screen, authored 中 on the en
+      { id: 'lang-toggle', label: t('btn.lang'), latin: !en },
+    ];
+  }
+
   private renderButtons(W: number, H: number, u: number): void {
     // seal column docked in the left rail beneath the eval strip — dead
     // space at every camera. The bottom-center is where the near rank of
@@ -956,17 +1521,10 @@ export class Hud {
     const en = getLang() === 'en';
     const gap = 12 * u;
     // EN stamps run wider (measured text) so slightly shorter keeps mass
-    const bh = en ? 38 * u : 44 * u;
-    const defs: { id: HudAction; label: string; latin: boolean; h: number }[] = [
-      { id: 'takeback', label: en ? t('btn.takeback') : '悔棋', latin: en, h: bh },
-      { id: 'hint', label: en ? t('btn.hint') : '提示', latin: en, h: bh },
-      { id: 'review', label: en ? t('btn.review') : '复盘', latin: en, h: bh },
-      { id: 'codex-open-play', label: en ? t('btn.codex') : czhArt('codex.button'), latin: en, h: bh },
-      { id: 'newgame', label: en ? t('btn.newgame') : '新局', latin: en, h: bh },
-      { id: 'sound', label: en ? t('btn.sound') : '音', latin: en, h: bh },
-      // language seal: latin 'EN' on the zh screen, authored 中 on the en
-      { id: 'lang-toggle', label: t('btn.lang'), latin: !en, h: 30 * u },
-    ];
+    const bh = this.tap(en ? 38 * u : 44 * u);
+    const defs: { id: HudAction; label: string; latin: boolean; h: number }[] = this.playSealDefs().map(
+      (d) => ({ ...d, h: d.id === 'lang-toggle' ? this.tap(30 * u) : bh }),
+    );
     const stackH = defs.reduce((a, d) => a + d.h, 0) + (defs.length - 1) * gap;
     const colCx = (14 + 128 / 2) * u; // center of the left panel column
     // just under the eval strip (its 漢 foot glyph ends ~24u below the bar)
@@ -1003,11 +1561,11 @@ export class Hud {
     }
   }
 
-  private renderSkipHint(W: number, H: number, u: number): void {
-    const w = 108 * u;
-    const h = 40 * u;
+  private renderSkipHint(W: number, H: number, u: number, topY: number): void {
+    const h = this.tap(40 * u);
+    const w = Math.max(108 * u, h * 2.4);
     const x = (W - w) / 2;
-    const y = 16 * u;
+    const y = topY;
     const pulse = 0.72 + 0.28 * Math.sin(this.t * 2.6);
     this.ctx.save();
     this.ctx.globalAlpha = pulse;
@@ -1042,10 +1600,10 @@ export class Hud {
     ctx.fillRect(0, 0, W, H);
 
     // timber title plaque
-    const pw = 620 * u;
-    const ph = 168 * u;
+    const pw = Math.min(620 * u, W - 24 - this.safe.left - this.safe.right);
+    const ph = pw * (168 / 620);
     const px = (W - pw) / 2;
-    const py = H * 0.3 - ph / 2;
+    const py = Math.max(this.safe.top + 12, H * 0.3 - ph / 2);
     ctx.save();
     deckledPath(ctx, { x: px, y: py, w: pw, h: ph }, 91, 2.5);
     const wood = ctx.createLinearGradient(0, py, 0, py + ph);
@@ -1090,7 +1648,7 @@ export class Hud {
     // The plaque is world-art and stays hanzi in BOTH languages; EN sets an
     // engraved subtitle beneath it. Kaiti with a same-color stroke pass so
     // the gold reads carved, not typeset-thin.
-    const ts = 108 * u;
+    const ts = Math.min(108 * u, (pw - 24 * u) / 4.55);
     kaiText(ctx, '楚汉争霸', px + pw / 2, py + (ph - ts) / 2, ts, css(GOLD_BRIGHT, 0.96), {
       align: 'center',
       gap: ts * 0.18,
@@ -1109,11 +1667,11 @@ export class Hud {
     }
 
     // difficulty seals (authored 初/中/高 in both languages; EN captions)
-    const ss = 78 * u;
-    const gap = 46 * u;
+    const ss = this.tap(78 * u);
+    const gap = Math.min(46 * u, (W - 32 - ss * 3) / 2);
     const total = ss * 3 + gap * 2;
     let sx = (W - total) / 2;
-    const sy = H * 0.55;
+    const sy = Math.max(py + ph + 46 * u, H * 0.55);
     const seals: { id: HudAction; ch: string; key: 'menu.easy' | 'menu.medium' | 'menu.hard' }[] = [
       { id: 'menu-easy', ch: '初', key: 'menu.easy' },
       { id: 'menu-medium', ch: '中', key: 'menu.medium' },
@@ -1141,11 +1699,13 @@ export class Hud {
     }
 
     // resume seal when a save exists
+    let stackY = sy + ss + 42 * u;
     if (this.state.hasSave) {
-      const rs = 52 * u;
+      const rs = this.tap(52 * u);
       const rw = sealStampWidth(this.ctx, en ? t('menu.resume') : '复局', rs, { latin: en });
       const rx = (W - rw) / 2;
-      const ry = sy + ss + 42 * u;
+      const ry = stackY;
+      stackY += rs + 26 * u;
       const r = sealStamp(this.ctx, en ? t('menu.resume') : '复局', rx, ry, rs, {
         seed: 140,
         mode: 'yang',
@@ -1160,9 +1720,9 @@ export class Hud {
 
     // codex + rules primer entries beneath the difficulty row
     {
-      const cs = 46 * u;
+      const cs = this.tap(46 * u);
       const cgap = 30 * u;
-      const cy = sy + ss + 42 * u + (this.state.hasSave ? 52 * u + 26 * u : 0);
+      const cy = stackY;
       const entries: { id: HudAction; label: string }[] = [
         { id: 'codex-open', label: en ? t('btn.codex') : czhArt('codex.button') },
         { id: 'rules-open', label: en ? t('btn.rules') : czhArt('rules.button') },
@@ -1187,9 +1747,11 @@ export class Hud {
 
     // language seal — bottom corner, reachable before any game starts
     {
-      const ls = 34 * u;
+      const ls = this.tap(34 * u);
       const label = t('btn.lang');
-      const r = sealStamp(this.ctx, label, 20 * u, H - ls - 20 * u, ls, {
+      const lx = 20 * u + this.safe.left;
+      const ly = H - ls - 20 * u - this.safe.bottom;
+      const r = sealStamp(this.ctx, label, lx, ly, ls, {
         seed: 148,
         mode: 'yang',
         latin: !en,
@@ -1220,13 +1782,18 @@ export class Hud {
     return t(reasonKey(r.reason, r.winner === RED));
   }
 
-  private renderEnd(W: number, H: number, u: number): void {
+  private renderEnd(W: number, H: number, u0: number): void {
     const ctx = this.ctx;
     ctx.save();
     // gentle fade-in after the finale releases the stage
     ctx.globalAlpha = Math.min(1, this.endFade / 0.6);
     ctx.fillStyle = css(INK, 0.34);
     ctx.fillRect(0, 0, W, H);
+    // the card grows to the viewport in portrait (a 480u card on a phone
+    // leaves the result glyph and its two seals below finger size)
+    const u = this.portrait
+      ? Math.max(u0, Math.min((W - 34) / 480, (H * 0.62) / 380))
+      : u0;
     const pw = 480 * u;
     const ph = 380 * u;
     const px = (W - pw) / 2;
@@ -1266,7 +1833,7 @@ export class Hud {
       });
     }
     // buttons
-    const bh = 48 * u;
+    const bh = this.tap(48 * u);
     const gap = 34 * u;
     const defs: { id: HudAction; label: string }[] = [
       { id: 'end-review', label: en ? t('btn.review') : '复盘' },
@@ -1307,7 +1874,116 @@ export class Hud {
     }
   }
 
+  /**
+   * Portrait review strip — the desktop 620u-wide bar cannot hold its five
+   * elements in a phone's width, so the same content stacks into two rows in
+   * the bottom band: stepper + position on top, exit + engine line beneath.
+   */
+  private renderReviewStripPortrait(W: number, H: number, u: number): void {
+    const ctx = this.ctx;
+    const s = this.state;
+    const en = getLang() === 'en';
+    const uu = Math.max(1, u);
+    const b = this.bands(W, H);
+    const ph = Math.round(this.tap(44) + 46 * uu);
+    const pw = b.rowW;
+    const px = b.rowX;
+    const py = H - this.safe.bottom - 10 - ph;
+    silkPanel(ctx, { x: px, y: py, w: pw, h: ph }, { seed: 171, alpha: 0.9, weave: 0.6 });
+
+    // stepper
+    const asz = Math.max(26, 30 * uu);
+    const ay = py + Math.round(ph * 0.34);
+    const mkArrow = (id: HudAction, cx: number, dir: -1 | 1): void => {
+      const hovered = this.hover === id || this.pressed === id;
+      inkArrow(ctx, cx, ay, asz * (hovered ? 1.12 : 1), dir, hovered ? css(CINNABAR, 0.95) : KIT.ink, 180 + dir);
+      const tr = Math.max(asz, this.tapMin / 2 + 2);
+      this.buttons.push({ id, r: { x: cx - tr, y: ay - tr, w: tr * 2, h: tr * 2 } });
+    };
+    mkArrow('review-prev', px + 12 + asz, -1);
+    mkArrow('review-next', px + pw - 12 - asz, 1);
+
+    // current move + ply counter, centred between the arrows
+    const cx = px + pw / 2;
+    if (s.reviewRecord) {
+      const color = s.reviewRecord.side === RED ? css(CINNABAR, 0.95) : KIT.ink;
+      const label = en ? wxfLabelOfRecord(s.reviewRecord) : s.reviewRecord.label;
+      if (en) {
+        latinText(ctx, label, cx, ay - 4 * uu, 19 * uu, {
+          color,
+          weight: 600,
+          align: 'center',
+          baseline: 'middle',
+        });
+      } else {
+        kaiText(ctx, label, cx, ay - 13 * uu, 21 * uu, color, { align: 'center', jitterSeed: 73 });
+      }
+    }
+    latinText(ctx, `${s.reviewPly} / ${s.moves.length}`, cx, ay + 15 * uu, 12.5 * uu, {
+      color: KIT.inkSoft,
+      align: 'center',
+      baseline: 'middle',
+    });
+
+    // annotation stamp for the current move, right of the counter
+    const ann = this.annotationOf(s.reviewRecord);
+    if (ann) {
+      sealStamp(ctx, ann.ch, cx + 46 * uu, ay - 16 * uu, 30 * uu, {
+        seed: 175,
+        mode: 'yang',
+        charColor: ann.color,
+        alpha: 0.96,
+      });
+    }
+
+    // row 2: engine line at the left, exit cross at the right (the desktop
+    // strip's ink cross, floored to a finger target)
+    const rowH = Math.max(30 * uu, this.tapMin * 0.7);
+    const ey = py + ph - rowH - 6;
+    const exx = px + pw - 12 - 11 * uu;
+    const exy = ey + rowH / 2;
+    const ehov = this.hover === 'review-exit' || this.pressed === 'review-exit';
+    const exCol = ehov ? css(CINNABAR, 0.95) : KIT.inkSoft;
+    inkStroke(ctx, [[exx - 10 * uu, exy - 10 * uu], [exx + 10 * uu, exy + 10 * uu]], 3 * uu, exCol, 190, 0.8);
+    inkStroke(ctx, [[exx + 10 * uu, exy - 10 * uu], [exx - 10 * uu, exy + 10 * uu]], 3 * uu, exCol, 191, 0.8);
+    const etr = Math.max(22 * uu, this.tapMin / 2);
+    this.buttons.push({
+      id: 'review-exit',
+      r: { x: exx - etr, y: exy - etr, w: etr * 2, h: etr * 2 },
+    });
+    if (this.bestLineLabels.length) {
+      let lx = px + 12;
+      const ls = 12.5 * uu;
+      const ly = ey + (rowH - ls) / 2;
+      sealStamp(ctx, '佳', lx, ey + (rowH - 20 * uu) / 2, 20 * uu, { seed: 177, mode: 'yang', alpha: 0.85 });
+      lx += 20 * uu + 6;
+      for (let i = 0; i < this.bestLineLabels.length && lx < exx - etr - 30; i++) {
+        const { label, side } = this.bestLineLabels[i];
+        const color = side === RED ? css(CINNABAR, 0.78) : css(INK, 0.66);
+        lx += en
+          ? latinText(ctx, label, lx, ly + ls / 2, ls, { color, baseline: 'middle' })
+          : kaiText(ctx, label, lx, ly, ls, color, { jitterSeed: 75 + i, gap: 1.2 });
+        lx += 10;
+      }
+    }
+    // analysis progress — quiet gold line under the ply counter
+    if (this.analysisTotal > 0 && this.analysisDone < this.analysisTotal) {
+      const barW = 54 * uu;
+      const fx0 = cx - barW / 2;
+      const fy = ay + 26 * uu;
+      const k = this.analysisDone / Math.max(1, this.analysisTotal);
+      inkStroke(ctx, [[fx0, fy], [fx0 + barW, fy]], 1.2 * uu, css(INK, 0.22), 208, 0.5);
+      if (k > 0.02) {
+        inkStroke(ctx, [[fx0, fy], [fx0 + barW * k, fy]], 2.2 * uu, css(GOLD_DEEP, 0.85), 209, 0.7);
+      }
+    }
+  }
+
   private renderReviewStrip(W: number, H: number, u: number): void {
+    if (this.portrait) {
+      this.renderReviewStripPortrait(W, H, u);
+      return;
+    }
     const ctx = this.ctx;
     const s = this.state;
     const pw = 620 * u;
@@ -1330,9 +2006,10 @@ export class Hud {
         hovered ? css(CINNABAR, 0.95) : KIT.ink,
         180 + dir,
       );
+      const tr = Math.max(asz, this.tapMin / 2);
       this.buttons.push({
         id,
-        r: { x: cx - asz, y: ay - asz, w: asz * 2, h: asz * 2 },
+        r: { x: cx - tr, y: ay - tr, w: tr * 2, h: tr * 2 },
       });
     };
     mkArrow('review-prev', px + 52 * u, -1);
@@ -1511,9 +2188,10 @@ export class Hud {
       191,
       0.8,
     );
+    const etr = Math.max(22 * u, this.tapMin / 2);
     this.buttons.push({
       id: 'review-exit',
-      r: { x: ex - 22 * u, y: ey - 22 * u, w: 44 * u, h: 44 * u },
+      r: { x: ex - etr, y: ey - etr, w: etr * 2, h: etr * 2 },
     });
   }
 }
