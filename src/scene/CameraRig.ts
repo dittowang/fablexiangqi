@@ -123,7 +123,8 @@ export class CameraRig {
           /** aspect-fit framing probe (mobile framing verification) */
           frame: () => ({
             fit: this.fitDistance(),
-            fitDefault: this.fitDistanceFor(0, CAMERA.defaultPitchDeg * DEG),
+            fitDefault: this.fitDistanceFor(0, this.defaultPitch()),
+            defaultPitchDeg: this.defaultPitch() / DEG,
             aim: this.aimTarget(this.goal.azimuth, this.goal.pitch, this.fitDistance()).toArray(),
             reserve: { ...(this.frame?.reserve ?? NO_RESERVE) },
             maxDistance: this.maxDistance(),
@@ -131,6 +132,17 @@ export class CameraRig {
         };
       });
     }
+  }
+
+  /**
+   * Default framing pitch. A handheld PORTRAIT viewport steepens it: width
+   * binds the fit there, so the shallow desktop pitch leaves most of the
+   * height empty and the board reads as a thin band. Re-evaluated per call
+   * (never latched) — a phone rotates mid-game.
+   */
+  private defaultPitch(): number {
+    const steep = isHandheld() && innerHeight > innerWidth;
+    return (steep ? CAMERA.portraitPitchDeg : CAMERA.defaultPitchDeg) * DEG;
   }
 
   setPreset(preset: CameraPreset | CameraPose): void {
@@ -147,7 +159,7 @@ export class CameraRig {
     // narrow/portrait one it pulls back until the 9×10 board fits
     switch (preset) {
       case 'default': {
-        const pitch = CAMERA.defaultPitchDeg * DEG;
+        const pitch = this.defaultPitch();
         const d = this.fitDistanceFor(0, pitch);
         const aim = this.aimTarget(0, pitch, d);
         this.goal = { azimuth: 0, pitch, distance: d, target: t.copy(aim) };

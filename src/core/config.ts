@@ -93,6 +93,13 @@ export const CAMERA = {
   far: 120,
   /** default orbit */
   defaultPitchDeg: 50,
+  /** handheld PORTRAIT looks down harder. On a 9:19.5 screen the board's
+   *  width binds the fit, so a 50° pitch leaves ~55% of the height empty and
+   *  the board reads as a thin band. Steepening shortens the board's
+   *  foreshortened depth, letting it fill the free rect — at the cost of
+   *  seeing less of each figure's profile, which is why it stops at 58 and
+   *  not at a top-down 70+ (the sculpted silhouettes are the art). */
+  portraitPitchDeg: 58,
   /** fallback when no view frame has been published yet (see fit* below) */
   defaultDistance: 13.2,
   minDistance: 2.6,

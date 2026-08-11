@@ -31,7 +31,8 @@ import { getLang, setLang, type Lang } from './core/i18n';
 import { setGongbiTime } from './render/GongbiMaterial';
 import { makeFlatMaterial } from './render/GongbiMaterial';
 import { GongbiPipeline } from './render/composer';
-import { CascadeSun, registerActiveSun } from './render/shadows';
+import { CascadeSun, attachActiveSun, registerActiveSun } from './render/shadows';
+import { renderTier } from './core/device';
 import { updateOutlineView } from './render/outlines';
 import { AdaptiveDpr } from './render/adaptiveDpr';
 import { CameraRig } from './scene/CameraRig';
@@ -95,6 +96,17 @@ world.add(backdrop.root);
 const sun = new CascadeSun(renderer);
 registerActiveSun(sun);
 scene.add(sun.group);
+// Shadow casters. This call was missing from the shipped build: the cascades
+// rendered empty maps every frame and every gongbi fragment paid two shadow
+// lookups that always returned "lit", so the material's whole 罩染 path (a
+// shadowed fragment slides DOWN the ramp into the hue-shifted wash bands)
+// was dead. The plinths' baked contact shadows made it look wired, which is
+// why it survived integration. Desktop measures free (p95 unchanged at 17.2
+// ms); handheld pays for it, so the tier decides.
+const SHADOWS_ON = renderTier() === 'desktop';
+renderer.shadowMap.enabled = SHADOWS_ON;
+// one refresh per frame, armed in frame() — see the note there
+renderer.shadowMap.autoUpdate = false;
 const lightRig = new LightRig({ backdrop, board });
 const units = new UnitManager();
 world.add(units.root);
@@ -603,6 +615,13 @@ function frame(): void {
     hintClearAt = -1;
     board.clearMarks();
   }
+  // Shadow maps refresh exactly ONCE per frame. three re-runs its shadow
+  // pass inside every renderer.render(), and the gongbi pipeline renders the
+  // scene twice (normal/depth prepass + colour) — so leaving autoUpdate on
+  // rendered every cascade twice per frame for identical results (measured:
+  // +1208 draw calls). autoUpdate is off (see the sun setup); we arm one
+  // refresh here and three clears the flag after the first pass consumes it.
+  renderer.shadowMap.needsUpdate = true;
   if (silhouetteOn) {
     applySilhouette(); // meshes born since the toggle join the mode
     renderer.render(scene, rig.camera);
@@ -872,5 +891,13 @@ fx.debug.game = {
 // behind the start menu, show the armies standing in formation
 if (!debugMode) {
   units.setPieces(parseFen(START_FEN).pieces);
+}
+// Tag casters/receivers AFTER the world is populated (attach walks the tree
+// and reads each mesh's userData.silhouette tag). Units built later — every
+// setPieces rebuild — are re-tagged by the same call on move:made.
+if (SHADOWS_ON) {
+  attachActiveSun(scene);
+  bus.on('move:made', () => attachActiveSun(scene));
+  bus.on('game:new', () => attachActiveSun(scene));
 }
 void RED;
